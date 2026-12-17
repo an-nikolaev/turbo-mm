@@ -34,6 +34,33 @@ class ChannelInfoReaderTest {
     private val requests = mutableListOf<String>()
     private var expired = 0
 
+    @Test fun memberCountsYieldToTimelineAndStayScopedAndCached() = runTest {
+        val http = ChatHttp { path, _ ->
+            requests += path
+            if (path.endsWith("/stats")) """{"channel_id":"$channel","member_count":53}""" else "[]"
+        }
+        val info = ChannelInfoReader(backgroundScope, http, cache, {}, StandardTestDispatcher(testScheduler),
+            showMembers = true)
+        val chats = directory.copy(banners = mapOf(channel to null, other to null))
+        info.open(channel, chats)
+        advanceTimeBy(800)
+        info.open(other, chats)
+        advanceTimeBy(1000)
+        assertNull(info.state.value.memberCount)
+        assertEquals(listOf("/channels/$other/stats"), requests.filter { it.endsWith("/stats") })
+        info.open(channel, chats)
+        advanceTimeBy(1000)
+        assertEquals(53, info.state.value.memberCount)
+        info.open(channel, chats)
+        assertEquals(53, info.state.value.memberCount)
+        advanceTimeBy(1000)
+        assertEquals(1, requests.count { it == "/channels/$channel/stats" })
+        info.open(other, Directory(listOf(ChatChannel(other, ChannelKind.Direct, "DM", 1)), banners = chats.banners))
+        advanceTimeBy(1000)
+        assertNull(info.state.value.memberCount)
+        assertEquals(1, requests.count { it == "/channels/$other/stats" })
+    }
+
     private fun TestScope.reader(request: suspend (String) -> String): ChannelInfoReader {
         val http = ChatHttp { path, body ->
             assertNull(body)

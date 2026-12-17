@@ -144,13 +144,23 @@ internal class ChatMedia(
         Preload.Manual -> false
     }
 
-    // Only consult the config for visible webhook avatars or images requiring a proxy.
+    private var postPriority = false
+
+    suspend fun supportsPriority(): Boolean = withContext(Dispatchers.IO) {
+        webhookPolicy()
+        postPriority
+    }
+
+    // The composer, webhook avatars and image proxy share one short-lived client-config lookup.
     private suspend fun webhookPolicy(): WebhookPolicy? = iconConfig.withLock {
         val time = System.nanoTime() / 1_000_000
         if (time >= checkPolicyAfter) {
             iconPolicy = try {
                 val data = transfers.withPermit { request("/config/client?format=old", 256 * 1024, "application/json") }
-                data?.let { WebhookPolicy.parse(it.decodeToString()) }
+                data?.decodeToString()?.let {
+                    postPriority = org.json.JSONObject(it).optBoolean("PostPriority", false)
+                    WebhookPolicy.parse(it)
+                }
             } catch (_: org.json.JSONException) {
                 null
             } catch (_: IOException) {

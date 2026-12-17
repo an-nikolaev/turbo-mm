@@ -134,7 +134,7 @@ internal fun DraftsScreen(
                     items(queue, key = { it.key }) { item ->
                         DraftRow(directory, item.target, "queued-${item.id}", item.text, item.at,
                             item.files.takeIf { it.isNotEmpty() }?.joinToString(", ") { it.name },
-                            ui.delivery(item)) { chosen = item.id }
+                            ui.delivery(item), priority = item.priority) { chosen = item.id }
                     }
                     items(rows, key = { it.target.key }) { row ->
                         val issue = when (row.issue) {
@@ -144,7 +144,8 @@ internal fun DraftsScreen(
                             else -> ui.scheduleText("Не отправлено", "Not sent")
                         }
                         DraftRow(directory, row.target, "draft-${row.target.channelId}-${row.target.rootId}",
-                            row.text, row.updatedAt, row.files.takeIf { it.isNotEmpty() }?.joinToString(", "), issue) {
+                            row.text, row.updatedAt, row.files.takeIf { it.isNotEmpty() }?.joinToString(", "), issue,
+                            priority = row.priority) {
                             onOpen(row.target)
                         }
                     }
@@ -172,7 +173,7 @@ private fun DraftTab(label: String, tag: String, selected: Boolean, count: Int?,
 @Composable
 internal fun DraftRow(
     directory: Directory, target: MessageTarget, tag: String, text: String, at: Long,
-    files: String?, error: String?, enabled: Boolean = true, open: () -> Unit,
+    files: String?, error: String?, enabled: Boolean = true, priority: MessagePriority? = null, open: () -> Unit,
 ) {
     val channel = remember(directory.channels, target) { directory.channels.firstOrNull { it.id == target.channelId } }
         ?: return
@@ -185,6 +186,7 @@ internal fun DraftRow(
         Text(info.filter(String::isNotBlank).joinToString(" · "), color = colors.onBackground,
             style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (at > 0L) Text(ui.scheduledDate(at), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+        priority?.let { PriorityLabel(it) }
         if (text.isNotBlank()) Text(text, Modifier.padding(top = 6.dp), color = colors.onBackground,
             style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
         if (files != null) Text(files, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)

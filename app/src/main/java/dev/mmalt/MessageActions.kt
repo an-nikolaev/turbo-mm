@@ -118,6 +118,7 @@ internal fun MessageActions(
                 onClick = { close(); onThread() },
             )
             BookmarkMenuItem(post, onDismiss = close)
+            TodoMenuItem(post, close)
             ThreadFollowAction(post, close)
             if (actions.canEdit(post)) DropdownMenuItem(
                 text = { Text(ui.edit) }, modifier = Modifier.testTag("message-edit"),

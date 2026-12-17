@@ -29,7 +29,7 @@ internal data class CheckDiagnostics(
     val result: CheckResult?, val attemptedAt: Long, val successfulAt: Long, val scheduled: Boolean,
 )
 
-private fun ServerSession.backgroundOwner() =
+internal fun ServerSession.backgroundOwner() =
     MessageDigest.getInstance("SHA-256").digest((origin + "\n" + token).toByteArray())
         .joinToString("") { "%02x".format(it) }
 
@@ -48,7 +48,7 @@ internal object BackgroundChecks {
     private var foreground = false
 
     internal fun prefs(context: Context) = context.getSharedPreferences("background-checks", Context.MODE_PRIVATE)
-    private fun strings(context: Context): UiStrings {
+    internal fun strings(context: Context): UiStrings {
         val language = context.getSharedPreferences("appearance", Context.MODE_PRIVATE).getString("language", null)
         return (AppLanguage.entries.find { it.name == language } ?: AppLanguage.System)
             .resolve(context.resources.configuration.locales[0])

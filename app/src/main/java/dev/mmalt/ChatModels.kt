@@ -53,6 +53,7 @@ internal data class ChatPost(
     @androidx.room.ColumnInfo(defaultValue = "0") val webhook: Boolean = false,
     val iconUrl: String? = null,
     @androidx.room.ColumnInfo(defaultValue = "0") val membership: Boolean = false,
+    val priority: MessagePriority? = null,
 )
 
 // List previews and search show the card text. The timeline renders the cards separately.

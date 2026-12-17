@@ -160,6 +160,7 @@ internal fun ThreadPage.serialize(): String {
             .put("edited", p.edited).put("system", p.system).put("root", p.rootId)
             .put("count", p.replyCount).put("images", JSONArray(p.imageIds))
             .put("reactions", JSONArray(p.reactions))
+            .put("priority", p.priority?.name)
             .put("following", p.following)
             .put("caption", p.caption?.name).put("otherFiles", p.otherFiles)
             .put("files", JSONArray(p.files.map { it.toJson() }))
@@ -210,6 +211,7 @@ internal fun parseCachedThread(text: String, allowed: Set<String>, root: String?
                     List(keys.length()) { keys.getString(it) }.filter(::validReactionKey).distinct()
                 }.orEmpty(), following = row.opt("following") as? Boolean,
                 caption = PostCaption.entries.find { it.name == row.optString("caption") },
+                priority = MessagePriority.entries.find { it.name == row.optString("priority") },
                 otherFiles = row.optInt("otherFiles").coerceAtLeast(0),
                 files = row.optJSONArray("files")?.attachments().orEmpty(),
                 linkPreview = row.opt("preview") as? String,

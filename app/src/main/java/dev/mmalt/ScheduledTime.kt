@@ -86,7 +86,7 @@ internal fun pickerContext(): Context {
 }
 
 @Composable
-private fun PickTime(initial: LocalTime, onDismiss: () -> Unit, onPick: (LocalTime) -> Unit) {
+internal fun PickTime(initial: LocalTime, onDismiss: () -> Unit, onPick: (LocalTime) -> Unit) {
     val context = pickerContext()
     DisposableEffect(context) {
         val dialog = TimePickerDialog(context, { _, h, m -> onPick(LocalTime.of(h, m)) },
@@ -98,7 +98,7 @@ private fun PickTime(initial: LocalTime, onDismiss: () -> Unit, onPick: (LocalTi
 }
 
 @Composable
-private fun PickDate(initial: LocalDate, onDismiss: () -> Unit, onPick: (LocalDate) -> Unit) {
+internal fun PickDate(initial: LocalDate, onDismiss: () -> Unit, onPick: (LocalDate) -> Unit) {
     val context = pickerContext()
     DisposableEffect(context) {
         val dialog = DatePickerDialog(context, { _, y, m, d -> onPick(LocalDate.of(y, m + 1, d)) },

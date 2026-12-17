@@ -1,0 +1,151 @@
+{
+  "me": {
+    "id": "uuuuuuuuuuuuuuuuuuuuuuuuuu",
+    "username": "iris",
+    "first_name": "Ирис",
+    "last_name": "Примерова"
+  },
+  "channels": [
+    {
+      "id": "cccccccccccccccccccccccccc",
+      "team_id": "tttttttttttttttttttttttttt",
+      "type": "O",
+      "name": "garden",
+      "display_name": "Сад",
+      "last_post_at": 1772496006000,
+      "total_msg_count": 6,
+      "total_msg_count_root": 6
+    }
+  ],
+  "members": [
+    {
+      "channel_id": "cccccccccccccccccccccccccc",
+      "user_id": "uuuuuuuuuuuuuuuuuuuuuuuuuu",
+      "last_viewed_at": 1772496002000,
+      "msg_count": 2,
+      "msg_count_root": 2,
+      "mention_count": 1,
+      "mention_count_root": 1,
+      "notify_props": {
+        "mark_unread": "all"
+      }
+    }
+  ],
+  "latest": {
+    "order": [
+      "p0000000000000000000000006",
+      "p0000000000000000000000005",
+      "p0000000000000000000000004"
+    ],
+    "posts": {
+      "p0000000000000000000000006": {
+        "id": "p0000000000000000000000006",
+        "channel_id": "cccccccccccccccccccccccccc",
+        "user_id": "vvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "create_at": 1772496006000,
+        "root_id": "",
+        "type": "",
+        "message": "@iris Полить сад?"
+      },
+      "p0000000000000000000000005": {
+        "id": "p0000000000000000000000005",
+        "channel_id": "cccccccccccccccccccccccccc",
+        "user_id": "vvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "create_at": 1772496005000,
+        "root_id": "",
+        "type": "system_leave_channel",
+        "message": "Пользователь вышел"
+      },
+      "p0000000000000000000000004": {
+        "id": "p0000000000000000000000004",
+        "channel_id": "cccccccccccccccccccccccccc",
+        "user_id": "vvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "create_at": 1772496004000,
+        "root_id": "",
+        "type": "",
+        "message": "План посадок"
+      },
+      "p0000000000000000000000002": {
+        "id": "p0000000000000000000000002",
+        "channel_id": "cccccccccccccccccccccccccc",
+        "user_id": "vvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "create_at": 1772496002000,
+        "root_id": "",
+        "type": "",
+        "message": "Подготовили землю"
+      }
+    },
+    "prev_post_id": "p0000000000000000000000003"
+  },
+  "older": {
+    "order": [
+      "p0000000000000000000000003",
+      "p0000000000000000000000002",
+      "p0000000000000000000000001"
+    ],
+    "posts": {
+      "p0000000000000000000000003": {
+        "id": "p0000000000000000000000003",
+        "channel_id": "cccccccccccccccccccccccccc",
+        "user_id": "vvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "create_at": 1772496003000,
+        "root_id": "",
+        "type": "system_join_channel",
+        "message": "Пользователь вошёл"
+      },
+      "p0000000000000000000000002": {
+        "id": "p0000000000000000000000002",
+        "channel_id": "cccccccccccccccccccccccccc",
+        "user_id": "vvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "create_at": 1772496002000,
+        "root_id": "",
+        "type": "",
+        "message": "Подготовили землю"
+      },
+      "p0000000000000000000000001": {
+        "id": "p0000000000000000000000001",
+        "channel_id": "cccccccccccccccccccccccccc",
+        "user_id": "vvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "create_at": 1772496001000,
+        "root_id": "",
+        "type": "",
+        "message": "Купили семена"
+      }
+    },
+    "prev_post_id": ""
+  },
+  "rewind": {
+    "event": "post_unread",
+    "broadcast": {
+      "channel_id": "cccccccccccccccccccccccccc",
+      "user_id": "uuuuuuuuuuuuuuuuuuuuuuuuuu"
+    },
+    "data": {
+      "last_viewed_at": 1772496001000,
+      "msg_count_root": 1,
+      "mention_count_root": 1
+    }
+  },
+  "expected": {
+    "latestOnly": {
+      "unread": 4,
+      "mentions": 1,
+      "before": "p0000000000000000000000004"
+    },
+    "afterMerge": {
+      "unread": 2,
+      "mentions": 1,
+      "firstUnread": "p0000000000000000000000004"
+    },
+    "afterViewport": {
+      "unread": 1,
+      "mentions": 1,
+      "firstUnread": "p0000000000000000000000006"
+    },
+    "afterRewind": {
+      "unread": 3,
+      "mentions": 1,
+      "firstUnread": "p0000000000000000000000002"
+    }
+  }
+}

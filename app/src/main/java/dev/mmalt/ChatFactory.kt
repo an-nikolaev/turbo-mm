@@ -31,6 +31,7 @@ internal class ReaderFeatures(
     val botActions: BotActionTransport? = null,
     val botForms: BotFormTransport? = null,
     val mentions: MentionsReader? = null,
+    val openTodos: ((String) -> TodoController)? = null,
 )
 
 // Single-account cache. Close all jobs first, then remove the database on logout, 401 or new login.
@@ -79,7 +80,7 @@ internal class PhoneChats(
                     attachments = AttachmentReader(session, context, server.client, token, expire),
                     feed = ReactionFeed(session, http, cache, expire),
                     workspaces = workspaces,
-                    channelInfo = ChannelInfoReader(session, http, cache, expire),
+                    channelInfo = ChannelInfoReader(session, http, cache, expire, showMembers = true),
                     people = people,
                     channels = ChannelManager(session, api, sidebar, expire),
                     api = api,
@@ -88,6 +89,7 @@ internal class PhoneChats(
                     botForms = server.botForms(token),
                     mentions = MentionsReader(session, api, expire, server.search(token),
                         profileKeys = chats::mentionKeys, preview = RoomMentionPreview(database)),
+                    openTodos = { self -> TodoReminders.open(context, account.backgroundOwner(), self, cache::cachedPost) },
                 )
             },
             close = { clearMarkdownCache(); database.close() },
@@ -95,6 +97,7 @@ internal class PhoneChats(
     }
 
     override fun clear() {
+        TodoReminders.clear(context)
         BackgroundChecks.disable(context)
         try {
             if (context.getDatabasePath(DATABASE).exists()) check(context.deleteDatabase(DATABASE))

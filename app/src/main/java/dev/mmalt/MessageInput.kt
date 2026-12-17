@@ -3,6 +3,7 @@ package dev.mmalt
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -14,6 +15,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -36,6 +39,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 internal val LocalComposer = staticCompositionLocalOf<MessageComposer?> { null }
+internal val LocalPrioritySupport = staticCompositionLocalOf<(suspend () -> Boolean)?> { null }
 internal val messageKeyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences)
 
 @Composable
@@ -74,6 +78,14 @@ private fun MessageEditor(draft: MessageDraft, target: MessageTarget, composer: 
     var retry by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val requestFocus = remember { FocusRequester() }
+    val prioritySupport = LocalPrioritySupport.current
+    val priorityEnabled by produceState(false, prioritySupport, target.rootId) {
+        if (target.rootId.isEmpty() && prioritySupport != null) {
+            kotlinx.coroutines.delay(350)
+            value = prioritySupport()
+        }
+    }
     fun send(confirmed: Boolean) {
         focus.clearFocus(force = true)
         keyboard?.hide()
@@ -90,6 +102,17 @@ private fun MessageEditor(draft: MessageDraft, target: MessageTarget, composer: 
         }
         field = newValue
         composer.edit(target, newValue.text)
+    }
+    fun insert(newValue: TextFieldValue) {
+        change(newValue)
+        requestFocus.requestFocus()
+        keyboard?.show()
+    }
+    val canSchedule = scheduled != null && draft.pendingId == null && !command && draft.priority == null
+    fun planSend() {
+        focus.clearFocus(force = true)
+        keyboard?.hide()
+        schedule = true
     }
     val error = if (command) draft.commandError(ui) else when (draft.issue) {
         SendIssue.Unconfirmed -> ui.unconfirmed
@@ -110,17 +133,30 @@ private fun MessageEditor(draft: MessageDraft, target: MessageTarget, composer: 
             val commands = composer.commands
             if (commands != null) CommandReply(commands, target)
             if (focused && !draft.locked && !showEmoji && !retry) {
-                if (command && commands != null && draft.files.isEmpty())
+                if (command && commands != null && draft.files.isEmpty() && draft.priority == null)
                     CommandSuggestions(commands, target, value, ::change)
                 EmojiSuggestions(value, ::change)
                 PeopleSuggestions(target.channelId, value, ::change)
             }
-            if (error != null) Text(error, Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            draft.priority?.let { priority ->
+                Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PriorityLabel(priority)
+                    Text(ui.channelText("Без команд, планирования и синхронизации черновика",
+                        "No commands, scheduled send or draft sync"), Modifier.weight(1f).padding(start = 6.dp),
+                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    IconButton({ composer.setPriority(target, null) }, enabled = !draft.locked && draft.pendingId == null,
+                        modifier = Modifier.testTag("clear-priority").semantics {
+                            contentDescription = ui.channelText("Сбросить приоритет", "Clear priority")
+                        }) { Text("×", style = MaterialTheme.typography.titleLarge) }
+                }
+            }
+            if (error != null && !(command && draft.priority != null)) Text(error, Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 style = MaterialTheme.typography.bodySmall, color = colors.error)
             AttachmentStrip(target, draft, composer)
             BasicTextField(
                 value = value, onValueChange = ::change,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("message-input")
+                    .focusRequester(requestFocus)
                     .acceptMedia(target, composer)
                     .onFocusChanged { focused = it.isFocused }
                     .semantics { contentDescription = hint }.padding(horizontal = 8.dp, vertical = 12.dp),
@@ -139,23 +175,50 @@ private fun MessageEditor(draft: MessageDraft, target: MessageTarget, composer: 
         }
         val formats: @Composable () -> Unit = { FormattingBar(value, ::change) }
         ComposerTools(formatting && !draft.locked && !draft.loading, formats) { inline ->
-            if (!inline) AttachmentButton(target, draft, composer)
-            FormatToggle(formatting, !draft.locked && !draft.loading) { formatting = it }
             if (inline) {
+                FormatToggle(formatting, !draft.locked) { formatting = it }
                 Box(Modifier.weight(1f)) { formats() }
-            } else IconButton(onClick = { showEmoji = true }, enabled = !draft.locked,
-                modifier = Modifier.testTag("message-emoji").semantics { contentDescription = ui.addEmoji }) {
-                val tint = LocalContentColor.current
-                Canvas(Modifier.size(24.dp)) {
-                    val line = Stroke(1.8.dp.toPx())
-                    drawCircle(tint, 10.dp.toPx(), style = line)
-                    for (x in listOf(8.5f, 15.5f)) drawCircle(tint, 1.3.dp.toPx(), Offset(x.dp.toPx(), 9.dp.toPx()))
-                    drawArc(tint, 20f, 140f, false, Offset(7.dp.toPx(), 7.dp.toPx()),
-                        Size(10.dp.toPx(), 10.dp.toPx()), style = line)
+            } else BoxWithConstraints(Modifier.weight(1f)) {
+                val width = (maxWidth / 7f).coerceIn(40.dp, 48.dp)
+                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides width) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                        AttachmentButton(target, draft, composer)
+                        FormatToggle(formatting, !draft.locked) { formatting = it }
+                        if (people != null) IconButton({ insert(value.insertMention()) }, enabled = !draft.locked,
+                            modifier = Modifier.testTag("message-mention").semantics {
+                                contentDescription = ui.channelText("Упомянуть", "Mention someone")
+                            }) { Text("@", style = MaterialTheme.typography.titleLarge) }
+                        if (composer.commands != null) IconButton(
+                            { insert(TextFieldValue("/", TextRange(1))) },
+                            enabled = !draft.locked && draft.files.isEmpty() && draft.priority == null && value.text.isBlank(),
+                            modifier = Modifier.testTag("message-command").semantics {
+                                contentDescription = ui.channelText("Команды", "Slash commands")
+                            }) {
+                            val tint = LocalContentColor.current
+                            Canvas(Modifier.size(22.dp)) {
+                                drawRoundRect(tint, Offset(2.dp.toPx(), 2.dp.toPx()), Size(18.dp.toPx(), 18.dp.toPx()),
+                                    androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()), style = Stroke(2.dp.toPx()))
+                                drawLine(tint, Offset(8.dp.toPx(), 17.dp.toPx()), Offset(14.dp.toPx(), 5.dp.toPx()), 2.5.dp.toPx())
+                            }
+                        }
+                        IconButton(onClick = { showEmoji = true }, enabled = !draft.locked,
+                            modifier = Modifier.testTag("message-emoji").semantics { contentDescription = ui.addEmoji }) {
+                            val tint = LocalContentColor.current
+                            Canvas(Modifier.size(24.dp)) {
+                                val line = Stroke(1.8.dp.toPx())
+                                drawCircle(tint, 10.dp.toPx(), style = line)
+                                for (x in listOf(8.5f, 15.5f)) drawCircle(tint, 1.3.dp.toPx(), Offset(x.dp.toPx(), 9.dp.toPx()))
+                                drawArc(tint, 20f, 140f, false, Offset(7.dp.toPx(), 7.dp.toPx()),
+                                    Size(10.dp.toPx(), 10.dp.toPx()), style = line)
+                            }
+                        }
+                        if (scheduled != null) ScheduleButton(enabled && canSchedule, ::planSend)
+                        if (priorityEnabled || draft.priority != null) PriorityButton(draft.priority,
+                            !draft.locked && draft.pendingId == null && (!command || draft.priority != null),
+                            priorityEnabled && !command) { composer.setPriority(target, it) }
+                    }
                 }
             }
-            if (!inline) Spacer(Modifier.weight(1f))
-            val canSchedule = scheduled != null && draft.pendingId == null && !command
             Box(
                 Modifier.size(48.dp).clip(CircleShape)
                     .testTag("send-message").semantics {
@@ -169,11 +232,7 @@ private fun MessageEditor(draft: MessageDraft, target: MessageTarget, composer: 
                         enabled = enabled, role = Role.Button,
                         onClick = { if (draft.pendingId != null) retry = true else send(false) },
                         onLongClickLabel = if (canSchedule) ui.scheduleTitle else null,
-                        onLongClick = if (!canSchedule) null else ({
-                            focus.clearFocus(force = true)
-                            keyboard?.hide()
-                            schedule = true
-                        }),
+                        onLongClick = if (canSchedule) ::planSend else null,
                     ).padding(4.dp)
                     .background(if (enabled || draft.sending) colors.primary else colors.onSurface.copy(alpha = .12f),
                         CircleShape),

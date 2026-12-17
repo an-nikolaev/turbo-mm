@@ -19,6 +19,20 @@ class ChatApiTest {
     private val second = "e".repeat(26)
     private val third = "f".repeat(26)
 
+    @Test fun priorityIsOnlyRenderedForVisibleRootPosts() {
+        val priority = JSONObject().put("priority", "important")
+        val row = JSONObject().put("create_at", 3L).put("message", "Plan")
+            .put("metadata", JSONObject().put("priority", priority))
+        assertEquals(MessagePriority.Important, row.toPost(first, channel).priority)
+        priority.put("priority", "urgent")
+        assertEquals(MessagePriority.Urgent, row.toPost(first, channel).priority)
+        assertNull(row.put("root_id", second).toPost(first, channel).priority)
+        assertNull(row.put("root_id", "").put("type", "burn_on_read").toPost(first, channel).priority)
+        assertNull(row.put("type", "").put("delete_at", 4).toPost(first, channel).priority)
+        priority.put("priority", "other")
+        assertNull(row.put("delete_at", 0).toPost(first, channel).priority)
+    }
+
     @Test fun selfChatUsesTheExistingProfileAndKeepsItsNameOnRefresh() = runTest {
         var profiles = 0
         val api = ChatApi { path, _ ->

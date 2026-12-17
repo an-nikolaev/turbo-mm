@@ -65,6 +65,14 @@ internal data class Appearance(val mode: ThemeMode = ThemeMode.System, val navyL
 
 // These are phone preferences, independent of login, cached messages and server-side settings.
 internal class ThemePreferences(private val store: SharedPreferences? = null) {
+    var shortcuts by mutableStateOf(HomeShortcut.decode(store?.getString("homeShortcuts", null)))
+        private set
+
+    fun setHomeShortcuts(value: List<HomeShortcut>) {
+        shortcuts = value.distinct()
+        store?.edit { putString("homeShortcuts", shortcuts.joinToString(",") { it.tag }) }
+    }
+
     var layout by mutableStateOf(MessageLayout(
         store?.getInt("messageScale", 100)?.takeIf { it in fontSizes } ?: 100,
         MessageSpacing.entries.find { it.name == store?.getString("messageSpacing", null) } ?: MessageSpacing.Regular,

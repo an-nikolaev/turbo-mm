@@ -1,5 +1,35 @@
 package dev.mmalt
 
+// A bot can replace several cards after the server's reply cursor has advanced.
+// There is no safe partial cursor in that case. Match a complete, current detail
+// snapshot and keep the edit clock separate from the UI's creation-time cursor.
+internal data class FullThreadRead(val marker: ThreadEntry, val through: Long) {
+    fun matches(latest: ThreadEntry) = latest.activity == marker.activity &&
+        latest.post.replyCount == marker.post.replyCount && latest.viewedAt == marker.viewedAt &&
+        latest.unread == marker.unread && latest.mentions == marker.mentions
+}
+
+internal fun ThreadEntry.fullRead(page: ThreadPage, replies: List<ChatPost>): FullThreadRead? {
+    val viewed = viewedAt ?: return null
+    val newest = replies.lastOrNull()?.createdAt ?: return null
+    if (page.next != null || replies.size != post.replyCount || page.rows.size != replies.size + 1 ||
+        page.rows.first().post.id != post.id || activity < newest || unread == 0 && mentions == 0) return null
+    if (unread > 0 && activity == newest && replies.count { it.createdAt > viewed } == unread) return null
+    var lastEdit = 0L
+    var matched = activity == newest
+    for ((index, reply) in replies.withIndex()) {
+        val row = page.rows[replies.size - index]
+        if (row.post != reply || reply.createdAt <= 0 || reply.deleted || reply.rootId != post.id ||
+            reply.caption == PostCaption.Disappearing) return null
+        if (reply.edited) {
+            lastEdit = maxOf(lastEdit, row.activity)
+            if (row.activity == activity) matched = true
+        }
+    }
+    if (!matched || lastEdit == 0L) return null
+    return FullThreadRead(this, maxOf(viewed, activity, lastEdit))
+}
+
 // A single edited reply can have a stale count or an activity timestamp at
 // edit time. Only relax the count check when a complete detail page and the
 // membership agree that no other reply could be acknowledged.

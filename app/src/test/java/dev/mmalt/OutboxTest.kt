@@ -167,6 +167,37 @@ class OutboxTest {
         { expired = true }, StandardTestDispatcher(testScheduler), { sent.add(it) },
     )
 
+    @Test fun offlinePriorityTravelsWithItsUploadAcrossProcessRestart() = runTest {
+        val composer = MessageComposer(backgroundScope, store, MessageSender { _, _, _ -> error("offline") },
+            {}, StandardTestDispatcher(testScheduler))
+        composer.outbox!!.directory(ids, false)
+        val draft = composer.open(channel)
+        runCurrent()
+        composer.setPriority(channel, MessagePriority.Urgent)
+        composer.attach(channel, photo)
+        composer.send(channel)
+        runCurrent()
+        assertEquals(MessageDraft(), draft.value)
+        val item = store.queued().single()
+        assertEquals(MessagePriority.Urgent, item.priority)
+        assertNull(Outgoing.decode(item.key, JSONObject(item.encode()).put("priority", "other").toString()))
+        assertNull(Outgoing.decode(item.key, item.copy(target = thread).encode()))
+        assertEquals(first, Outgoing.decode(first.key, first.encode()))
+        val requests = mutableListOf<JSONObject>()
+        val restored = mediaQueue { request ->
+            val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+            requests += body
+            body.put("id", postId).toString()
+        }
+        restored.directory(ids, true, self)
+        runCurrent()
+        val posted = requests.single()
+        assertEquals(item.id, posted.getString("pending_post_id"))
+        assertEquals(photo.id, posted.getJSONArray("file_ids").getString(0))
+        assertEquals("urgent", posted.getJSONObject("metadata").getJSONObject("priority").getString("priority"))
+        assertTrue(store.queued().isEmpty())
+    }
+
     @Test fun offlineThreadKeepsFilesAndNewEditsAndPostsOnceAfterReconnect() = runTest {
         val file = Attachment("f".repeat(26), "test.txt", 8L)
         val bodies = mutableListOf<JSONObject>()

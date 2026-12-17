@@ -18,6 +18,7 @@ internal data class ChannelInfo(
     val channelId: String? = null,
     val bookmarks: List<ChannelBookmark> = emptyList(),
     val banner: ChannelBanner? = null,
+    val memberCount: Int? = null,
 )
 
 internal val channelTarget = Regex("~$CHANNEL_SLUG", RegexOption.IGNORE_CASE)

@@ -55,6 +55,7 @@ internal class ScheduledApi(private val token: String, private val execute: susp
     }
 
     suspend fun create(self: String, target: MessageTarget, draft: MessageDraft, pending: String, at: Long): ScheduledPost {
+        require(draft.priority == null)
         require(id.matches(self) && id.matches(pending) && id.matches(target.channelId) &&
             (target.rootId.isEmpty() || id.matches(target.rootId)) && draft.fileIds.all(id::matches))
         require(draft.text.isNotBlank() || draft.files.isNotEmpty())

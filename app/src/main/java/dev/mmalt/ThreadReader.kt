@@ -57,6 +57,8 @@ internal class ThreadReader(
     private var request: Job? = null
     private var history: Job? = null
     private var receipt: Job? = null
+    private var fullRead: FullThreadRead? = null
+    private var readQueued = false
     private var team: String? = null
     private var sentThrough = 0L
     private var manuallyUnread = false
@@ -74,6 +76,17 @@ internal class ThreadReader(
     private val marking = mutableMapOf<String, Job>()
     private val followChanges = MutableStateFlow<Map<String, ThreadFollow>>(emptyMap())
     val follows = followChanges.asStateFlow()
+
+    // Activity must never open the thread list, change its cursor or replace a multi-page snapshot.
+    suspend fun activityPage(teamId: String?, cached: Boolean): ThreadPage? {
+        val team = teamId ?: teams.firstOrNull() ?: return null
+        if (team !in teams) return null
+        val visible = allowed
+        return withContext(io) {
+            if (cached) cache.read("thread:list:$team")?.let { parseCachedThread(it, visible, null) }
+            else api.followed(team, visible, null, 40)
+        }
+    }
 
     private fun teamFor(channel: ChatChannel, fromTeam: String?): String? =
         channel.teamId.takeIf { it in teams } ?: fromTeam?.takeIf { it in teams }
@@ -271,6 +284,8 @@ internal class ThreadReader(
     }
 
     fun close() {
+        fullRead = null
+        readQueued = false
         request?.cancel()
         history?.cancel()
         receipt?.cancel()
@@ -284,6 +299,8 @@ internal class ThreadReader(
     }
 
     fun pause() {
+        fullRead = null
+        readQueued = false
         request?.cancel()
         history?.cancel()
         receipt?.cancel()
@@ -369,14 +386,43 @@ internal class ThreadReader(
         val replies = view.replies
         // visibleRows reports fully exposed replies in newest-first coordinates.
         for (index in viewport) replies.getOrNull(replies.lastIndex - index)?.let { seen += it.id }
-        fun candidate() = threadProgress(replies, sentThrough, seen)
-        if (receipt?.isActive == true || candidate() == null) return
+        val full = fullRead
+        fun candidate() = if (full != null) newest.takeIf { replies.all { it.id in seen } }
+            else threadProgress(replies, sentThrough, seen)
+        if (candidate() == null) return
+        if (receipt?.isActive == true) {
+            readQueued = true
+            return
+        }
+        readQueued = false
         receipt = scope.launch {
             try {
                 while (current() && candidate() != null) {
                     // PUT assigns the timestamp verbatim. A newer desktop read wins.
                     val latest = withContext(io) { api.membership(origin, channel, rootId) }
-                    if (!current() || replies != view.replies) return@launch
+                    if (!current() || replies != view.replies || full !== fullRead) return@launch
+                    if (full != null) {
+                        if (!full.matches(latest)) {
+                            view = view.copy(readThrough = null)
+                            updateFollowed(rootId, channel, latest)
+                            if (latest.unread > 0 || latest.mentions > 0) refresh()
+                            return@launch
+                        }
+                        withContext(io) { sender.thread(origin, rootId, full.through) }
+                        sentThrough = full.through
+                        onTotalsChanged()
+                        val confirmed = withContext(io) { api.membership(origin, channel, rootId) }
+                        if (full === fullRead) {
+                            val unresolved = confirmed.activity == latest.activity &&
+                                confirmed.post.replyCount == latest.post.replyCount &&
+                                (confirmed.unread > 0 || confirmed.mentions > 0)
+                            if (unresolved) sentThrough = 0L
+                            view = view.copy(readThrough = null, readFailed = unresolved)
+                        }
+                        updateFollowed(rootId, channel, confirmed)
+                        if (confirmed.activity > latest.activity || confirmed.post.replyCount > latest.post.replyCount) refresh()
+                        return@launch
+                    }
                     val through = candidate() ?: return@launch
                     val cursor = latest.cursorForPage(replies)
                     if (cursor == null || cursor >= through) {
@@ -415,6 +461,12 @@ internal class ThreadReader(
                     }
                     else -> view = view.copy(readThrough = null, readFailed = true)
                 }
+            } finally {
+                if (readQueued && currentCoroutineContext()[Job] === receipt) {
+                    readQueued = false
+                    receipt = null
+                    if (currentCoroutineContext()[Job]?.isActive == true) read(rootId)
+                }
             }
         }
     }
@@ -441,8 +493,9 @@ internal class ThreadReader(
         val visible = allowed
         fun ThreadPage.updatedRows() = rows.mapNotNull { entry ->
             if (entry.post.id != root || (channel != null && entry.post.channelId != channel)) entry
-            else if (status != null && entry.activity > status.activity) entry
-            else status?.copy(post = entry.post, teamId = entry.teamId)
+            else if (status != null && (entry.activity > status.activity ||
+                    entry.activity == status.activity && entry.post.replyCount > status.post.replyCount)) entry
+            else status?.copy(post = entry.post.copy(replyCount = status.post.replyCount), teamId = entry.teamId)
         }
         if (view.visible && view.rootId == null) {
             var changed = false
@@ -526,7 +579,10 @@ internal class ThreadReader(
                 // Coalesce that burst into a single follow-up read of the latest page.
                 refreshQueued = false
                 val origin = team
-                if (!paging) view = view.copy(readThrough = null, readFailed = false)
+                if (!paging) {
+                    fullRead = null
+                    view = view.copy(readThrough = null, readFailed = false)
+                }
                 view = view.copy(issue = null)
                 var active: ThreadEntry? = null
                 coroutineScope {
@@ -587,6 +643,15 @@ internal class ThreadReader(
 
     private suspend fun applyMarker(marker: ThreadEntry, root: String, channel: String, key: String) {
         val through = view.replies.lastOrNull()?.createdAt
+        val full = pages[key]?.let { marker.fullRead(it, view.replies) }
+        if (full != null && through != null && !view.hasMore && !manuallyUnread &&
+            !refreshQueued && view.issue == null && (sentThrough == 0L || full.through > sentThrough)) {
+            fullRead = full
+            seen.clear()
+            view = view.copy(firstUnreadId = view.replies.first().id, readThrough = through)
+            updateFollowed(root, channel, marker)
+            return
+        }
         if (through != null && marker.activity > sentThrough && marker.viewedAt != null && marker.activity > marker.viewedAt) {
             // A busy thread can have an unread boundary outside the initial page.
             while (view.hasMore && view.replies.size < marker.unread && view.issue == null && !refreshQueued) {
@@ -604,7 +669,7 @@ internal class ThreadReader(
                 view = view.copy(firstUnreadId = view.firstUnreadId ?: first.id, readThrough = through)
             }
         }
-        if (view.issue == null && (marker.activity > sentThrough || marker.unread == 0)) {
+        if (view.issue == null && (marker.activity > sentThrough || marker.unread == 0 && marker.mentions == 0)) {
             updateFollowed(root, channel, marker)
         }
     }

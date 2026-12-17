@@ -1,0 +1,58 @@
+{
+  "me": {
+    "id": "uuuuuuuuuuuuuuuuuuuuuuuuuu",
+    "username": "iris",
+    "first_name": "Ирис",
+    "last_name": "Примерова"
+  },
+  "request": {
+    "channel_id": "cccccccccccccccccccccccccc",
+    "root_id": "p0000000000000000000000004",
+    "message": "Готово",
+    "pending_post_id": "test-send-1"
+  },
+  "http": {
+    "status": 201,
+    "body": {
+      "channel_id": "cccccccccccccccccccccccccc",
+      "root_id": "p0000000000000000000000004",
+      "message": "Готово",
+      "pending_post_id": "test-send-1",
+      "id": "p0000000000000000000000007",
+      "user_id": "uuuuuuuuuuuuuuuuuuuuuuuuuu",
+      "create_at": 1772496007000
+    }
+  },
+  "socket": {
+    "event": "posted",
+    "data": {
+      "post": "{\"channel_id\":\"cccccccccccccccccccccccccc\",\"root_id\":\"p0000000000000000000000004\",\"message\":\"Готово\",\"pending_post_id\":\"test-send-1\",\"id\":\"p0000000000000000000000007\",\"user_id\":\"uuuuuuuuuuuuuuuuuuuuuuuuuu\",\"create_at\":1772496007000}"
+    },
+    "broadcast": {
+      "channel_id": "cccccccccccccccccccccccccc"
+    }
+  },
+  "unrelated": {
+    "event": "posted",
+    "data": {
+      "post": {
+        "channel_id": "cccccccccccccccccccccccccc",
+        "root_id": "p0000000000000000000000004",
+        "message": "Готово",
+        "pending_post_id": "test-send-2",
+        "id": "p0000000000000000000000008",
+        "user_id": "uuuuuuuuuuuuuuuuuuuuuuuuuu",
+        "create_at": 1772496007000
+      }
+    },
+    "broadcast": {
+      "channel_id": "cccccccccccccccccccccccccc"
+    }
+  },
+  "expected": {
+    "postId": "p0000000000000000000000007",
+    "postRequestCount": 1,
+    "completionCount": 1,
+    "queuedCount": 0
+  }
+}

@@ -91,6 +91,7 @@ internal fun ChatScreen(
     draftCount: Int = 0,
     channelInfo: ChannelInfo? = null,
     hasTabs: Boolean = false,
+    onExtra: ((HomeShortcut) -> Unit)? = null,
 ) {
     val selected = state.selected
     val ui = LocalStrings.current
@@ -137,6 +138,9 @@ internal fun ChatScreen(
                 val manager = LocalChannelManager.current
                 CompactHeader(
                     onTitle = if (manager == null) null else ({ manager.info(selected.id) }),
+                    subtitle = channelInfo?.takeIf { it.channelId == selected.id }?.memberCount?.let {
+                        ui.channelText("Участников · $it", "$it members")
+                    },
                     title = selected.label(state.directory, ui), sync = sync, fetched = fetched,
                     onBack = onBack, onRefresh = onRefresh, backTag = "chat-back", refreshTag = "refresh",
                     connected = state.connected, noticeIsError = state.readFailed && !sync.refreshing,
@@ -172,7 +176,7 @@ internal fun ChatScreen(
                         onMarkRead = if (selected == null && active) onMarkRead else null,
                         onThreads = onThreads, threadBadge = workspace.threads,
                         onReactions = onReactions, reactionCount = reactionCount,
-                        onDrafts = onDrafts, draftCount = draftCount)
+                        onDrafts = onDrafts, draftCount = draftCount, onExtra = onExtra)
                 }
             }
             if (selected != null) key(selected.id, state.focusPost) {
@@ -364,6 +368,7 @@ private fun ChannelList(
     rawBadges: Map<String, ChatBadge>, onMarkRead: ((ChatChannel) -> Unit)?,
     onThreads: (() -> Unit)?, threadBadge: ChatBadge, onReactions: (() -> Unit)?, reactionCount: Int,
     onDrafts: (() -> Unit)?, draftCount: Int,
+    onExtra: ((HomeShortcut) -> Unit)?,
 ) {
     val query = filter.trim()
     val ui = LocalStrings.current
@@ -372,7 +377,7 @@ private fun ChannelList(
     val groups = remember(sorted, directory.names, directory.selfId, directory.username, sidebar.folders, sidebar.folds, query, ui) {
         sidebarSections(directory, sidebar, query, ui)
     }
-    if (groups.isEmpty()) {
+    if (groups.isEmpty() && (query.isNotEmpty() || onExtra == null)) {
         val noResults = query.isNotEmpty() && sorted.isNotEmpty()
         EmptyChat(sync, directory.fetchedAt, if (noResults) ui.noResults else ui.noChats, onRefresh, noResults)
         return
@@ -386,27 +391,69 @@ private fun ChannelList(
     // Keep the unfiltered scroll position when searching or returning from a conversation.
     val results = rememberLazyListState()
     var allDirects by rememberSaveable { mutableStateOf(false) }
+    val prefs = LocalThemePreferences.current
+    val todos = LocalTodos.current
+    val unread = remember(directory.channels, sidebar.badges, onExtra != null) {
+        if (onExtra != null) directory.unreadChats(sidebar, null).size else 0
+    }
+    val actions = buildMap<HomeShortcut, () -> Unit> {
+        if (onThreads != null) put(HomeShortcut.Threads, onThreads)
+        if (onReactions != null) put(HomeShortcut.Reactions, onReactions)
+        if (onDrafts != null) put(HomeShortcut.Drafts, onDrafts)
+        if (onExtra != null) {
+            put(HomeShortcut.CatchUp) { onExtra(HomeShortcut.CatchUp) }
+            put(HomeShortcut.Activity) { onExtra(HomeShortcut.Activity) }
+        }
+        if (todos != null) put(HomeShortcut.Todos) { todos.showList() }
+    }
+    val pinned = (prefs?.shortcuts ?: HomeShortcut.defaults).filter { it in actions }
+    val hidden = actions.keys - pinned.toSet()
+    var more by rememberSaveable { mutableStateOf(false) }
+    var settings by rememberSaveable { mutableStateOf(false) }
+    val shortcut: @Composable (HomeShortcut) -> Unit = { item ->
+        val badge = when (item) {
+            HomeShortcut.Threads -> threadBadge
+            HomeShortcut.Reactions -> ChatBadge(reactionCount.toLong())
+            HomeShortcut.Drafts -> ChatBadge(draftCount.toLong())
+            HomeShortcut.CatchUp -> ChatBadge(unread.toLong())
+            HomeShortcut.Activity -> ChatBadge(0)
+            HomeShortcut.Todos -> ChatBadge(todos?.activeCount?.toLong() ?: 0L)
+        }
+        val count = when (item) {
+            HomeShortcut.Threads -> showUnread
+            HomeShortcut.CatchUp -> showFolderCounts
+            else -> true
+        }
+        Shortcut(item.icon, item.title(ui), item.tag, badge, count) {
+            more = false
+            focus.clearFocus()
+            actions[item]?.invoke()
+        }
+    }
+    val moreTitle = ui.channelText("Ещё", "More")
+    if (more && showStatuses) AlertDialog(
+        onDismissRequest = { more = false }, title = { Text(moreTitle) },
+        text = { LazyColumn { items(hidden.toList(), key = { it.tag }) { shortcut(it) } } },
+        confirmButton = {
+            if (prefs != null) TextButton({ more = false; settings = true }, Modifier.testTag("home-edit")) {
+                Text(ui.channelText("Настроить", "Customize"))
+            }
+        },
+        dismissButton = { TextButton({ more = false }) { Text(ui.cancel) } },
+    )
+    if (settings && prefs != null && showStatuses) ShortcutSettings(prefs) { settings = false }
     LaunchedEffect(query) { if (query.isNotEmpty()) results.scrollToItem(0) }
     LazyColumn(
         Modifier.fillMaxSize().testTag("channels"),
         state = if (query.isEmpty()) list else results, contentPadding = PaddingValues(bottom = 16.dp),
     ) {
-        if (query.isEmpty() && onThreads != null) item("threads", contentType = "shortcut") {
-            Shortcut(Glyph.Threads, ui.threads, "threads", threadBadge, showCount = showUnread) {
-                focus.clearFocus()
-                onThreads()
+        if (query.isEmpty()) {
+            items(pinned, key = { it.tag }, contentType = { "shortcut" }) { shortcut(it) }
+            if (hidden.isNotEmpty()) item("home-more", contentType = "shortcut") {
+                Shortcut(Glyph.Other, moreTitle, "home-more", ChatBadge(0)) { more = true }
             }
-        }
-        if (query.isEmpty() && onReactions != null) item("reactions", contentType = "shortcut") {
-            Shortcut(Glyph.Reactions, ui.reactionFeed, "reactions", ChatBadge(reactionCount.toLong())) {
-                focus.clearFocus()
-                onReactions()
-            }
-        }
-        if (query.isEmpty() && onDrafts != null) item("drafts", contentType = "shortcut") {
-            Shortcut(Glyph.Drafts, ui.drafts, "drafts", ChatBadge(draftCount.toLong())) {
-                focus.clearFocus()
-                onDrafts()
+            if (groups.isEmpty()) item("empty-home") {
+                EmptyChat(sync, directory.fetchedAt, ui.noChats, onRefresh)
             }
         }
         groups.forEach { group ->
@@ -683,7 +730,10 @@ private fun shortDate(time: Long): String {
     return whenLocal.format(if (whenLocal.toLocalDate() == LocalDate.now()) clock else date)
 }
 
-internal enum class Glyph { Back, Search, Close, Down, Right, Refresh, More, Add, Hash, Globe, Lock, Threads, Reactions, Drafts }
+internal enum class Glyph {
+    Back, Search, Close, Down, Right, Refresh, More, Add, Hash, Globe, Lock,
+    Threads, Reactions, Drafts, CatchUp, Activity, Todos, Other,
+}
 
 @Composable
 internal fun Tool(glyph: Glyph, description: String, tag: String, action: () -> Unit) {
@@ -729,6 +779,19 @@ private fun Mark(glyph: Glyph, tint: Color) {
                 drawArc(tint, 25f, 130f, false, Offset(8 * u, 9 * u), Size(8 * u, 8 * u), style = stroke)
             }
             Glyph.More -> for (y in listOf(5, 12, 19)) drawCircle(tint, 1.9f * u, Offset(12 * u, y * u))
+            Glyph.Other -> for (x in listOf(5, 12, 19)) drawCircle(tint, 1.7f * u, Offset(x * u, 12 * u))
+            Glyph.CatchUp -> {
+                drawRoundRect(tint, Offset(3*u, 4*u), Size(18*u, 12*u), CornerRadius(2*u), style = stroke)
+                line(6, 20, 18, 20); line(8, 10, 11, 13); line(11, 13, 16, 8)
+            }
+            Glyph.Activity -> {
+                line(2, 12, 7, 12); line(7, 12, 10, 4); line(10, 4, 14, 20)
+                line(14, 20, 17, 12); line(17, 12, 22, 12)
+            }
+            Glyph.Todos -> {
+                drawCircle(tint, 9*u, style = stroke)
+                line(7, 12, 11, 16); line(11, 16, 17, 9)
+            }
             Glyph.Add -> { line(4, 12, 20, 12); line(12, 4, 12, 20) }
             Glyph.Refresh -> {
                 // Finish at -45° and continue along the tangent into the arrowhead.

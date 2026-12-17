@@ -29,6 +29,60 @@ class MessageComposerTest {
     }
     private val noSend = MessageSender { _, _, _ -> error("Unexpected automatic post") }
 
+    @Test fun priorityIsRootOnlyAndSurvivesDraftEditsUntilConfirmed() = runTest {
+        val requests = mutableListOf<JSONObject>()
+        val gate = CompletableDeferred<Unit>()
+        val sender = MattermostSender("fake") { request ->
+            val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+            requests += body
+            gate.await()
+            if (requests.size == 1) throw IOException("lost")
+            body.put("id", postId).toString()
+        }
+        fun create() = MessageComposer(backgroundScope, cache, sender, {}, StandardTestDispatcher(testScheduler))
+        val composer = create()
+        val draft = composer.open(channel)
+        val reply = composer.open(thread)
+        composer.setPriority(channel, MessagePriority.Urgent)
+        runCurrent()
+        assertNull(draft.value.priority)
+        composer.setPriority(thread, MessagePriority.Urgent)
+        assertNull(reply.value.priority)
+        composer.setPriority(channel, MessagePriority.Important)
+        composer.edit(channel, "one")
+        val file = Attachment("f".repeat(26), "test.txt")
+        composer.attach(channel, file)
+        composer.detach(channel, file.id)
+        composer.flush(channel)
+        runCurrent()
+        val next = create()
+        val restored = next.open(channel)
+        runCurrent()
+        assertEquals(MessageDraft("one", priority = MessagePriority.Important), restored.value)
+        next.send(channel)
+        next.setPriority(channel, null)
+        runCurrent()
+        assertEquals(MessagePriority.Important, restored.value.priority)
+        gate.complete(Unit)
+        runCurrent()
+        next.setPriority(channel, MessagePriority.Urgent)
+        assertEquals(SendIssue.Unconfirmed, restored.value.issue)
+        assertEquals(MessagePriority.Important, restored.value.priority)
+        next.send(channel, confirmRetry = true)
+        runCurrent()
+        assertEquals(2, requests.size)
+        assertEquals(requests.first().getString("pending_post_id"), requests.last().getString("pending_post_id"))
+        requests.forEach {
+            val options = it.getJSONObject("metadata").getJSONObject("priority")
+            assertEquals("important", options.getString("priority"))
+            assertEquals(1, options.length())
+        }
+        assertEquals(MessageDraft(), restored.value)
+        assertTrue(saved.isEmpty())
+        assertTrue(runCatching { sender.send(thread, "hello", "key", emptyList(), MessagePriority.Urgent) }
+            .exceptionOrNull() is IllegalArgumentException)
+    }
+
     @Test fun onlyPostsTheRequestedTextAndDestinationAndChecksServerResponse() = runTest {
         val text = "  Первая строка\n> цитата 😀\n"
         for (target in listOf(channel, thread)) {

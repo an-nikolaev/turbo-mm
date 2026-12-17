@@ -78,6 +78,7 @@ private fun PendingRow(item: Outgoing, modifier: Modifier, open: () -> Unit) {
                         style = MaterialTheme.typography.labelMedium)
                 }
             }
+            item.priority?.let { PriorityLabel(it) }
             val body = listOf(item.text, item.files.joinToString { it.name.ifBlank { ui.attachment } })
                 .filter { it.isNotBlank() }.joinToString("\n")
             Text(body, Modifier.padding(top = 4.dp), color = colors.onSurfaceVariant.copy(alpha = .82f),
@@ -127,6 +128,7 @@ internal fun DeliveryDialog(outbox: Outbox, item: Outgoing, dismiss: () -> Unit)
     }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             if (confirming) Text(ui.duplicateWarning, color = MaterialTheme.colorScheme.error)
+            item.priority?.let { PriorityLabel(it) }
             SelectionContainer { Text(item.text) }
             item.files.forEach { Text(it.name.ifBlank { ui.attachment }) }
         }

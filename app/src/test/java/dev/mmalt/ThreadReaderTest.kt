@@ -192,6 +192,236 @@ class ThreadReaderTest {
         assertEquals(listOf(Triple(team, root, 9L)), marked)
     }
 
+    // Both bot cards have been replaced with text. The older reply was edited last.
+    private fun editedPair(tied: Boolean = false, more: Boolean = false): String {
+        val data = JSONObject(detail(5, 4, more = more))
+        val posts = data.getJSONObject("posts")
+        posts.getJSONObject(root).put("reply_count", 2)
+        posts.getJSONObject(id(4)).put("create_at", if (tied) 5L else 4L)
+            .put("edit_at", 9L).put("message", "First action accepted")
+        posts.getJSONObject(id(5)).put("edit_at", 8L).put("message", "Second action accepted")
+        return data.toString()
+    }
+
+    private fun mentionOnly(viewed: Long, count: Int = 2, latest: Long = 5L) =
+        membership(viewed, 0, latest).put("reply_count", count).put("unread_mentions", 1)
+
+    @Test fun mentionOnlyAtLastViewedTimeNeedsBothTiedEditedRepliesAndConfirmsTheServerResult() = runTest {
+        val status = mentionOnly(5)
+        var before = 0
+        var after = 0
+        network = { path ->
+            when {
+                path.contains("threads?") -> JSONObject().put("threads", JSONArray().put(status)).toString()
+                path.startsWith("/posts/") -> editedPair(tied = true)
+                marked.isEmpty() -> { before++; status.toString() }
+                else -> { after++; membership(9, 0).put("reply_count", 2).toString() }
+            }
+        }
+        val reader = reader(tracking)
+        reader.showList(directory)
+        runCurrent()
+        val row = reader.state.value.entries.single()
+        assertEquals(0, row.unread)
+        assertEquals(1, row.mentions)
+        reader.open(channel, root)
+        runCurrent()
+        assertEquals(5L, reader.state.value.readThrough)
+        reader.visibleRows(0..0)
+        reader.read(root)
+        runCurrent()
+        assertTrue(marked.isEmpty())
+        reader.visibleRows(0..1)
+        reader.read(root)
+        reader.read(root)
+        runCurrent()
+        assertEquals(listOf(Triple(team, root, 9L)), marked)
+        assertTrue(before >= 2)
+        assertTrue(after > 0)
+        assertNull(reader.state.value.readThrough)
+        network = { throw IOException() }
+        reader.showList(directory)
+        runCurrent()
+        val cached = reader.state.value.entries.single()
+        assertEquals(0, cached.mentions)
+        assertEquals(9L, cached.viewedAt)
+    }
+
+    @Test fun editedPairNeverRewindsANewerDesktopCursorEvenForTheFirstVisibleReply() = runTest {
+        network = { path ->
+            when {
+                path.startsWith("/posts/") -> editedPair()
+                marked.isEmpty() -> mentionOnly(20).toString()
+                else -> membership(20, 0).put("reply_count", 2).toString()
+            }
+        }
+        val reader = reader(tracking)
+        reader.open(channel, root)
+        runCurrent()
+        reader.visibleRows(1..1)
+        reader.read(root)
+        runCurrent()
+        assertTrue(marked.isEmpty())
+        reader.visibleRows(0..1)
+        reader.read(root)
+        runCurrent()
+        assertEquals(listOf(Triple(team, root, 20L)), marked)
+    }
+
+    @Test fun changedReplyCountAtTheSameMillisecondBlocksAcknowledgingAnUnseenThirdReply() = runTest {
+        var count = 2
+        network = { path ->
+            if (path.startsWith("/posts/")) editedPair(tied = true)
+            else mentionOnly(5, count).toString()
+        }
+        val reader = reader(tracking)
+        reader.open(channel, root)
+        runCurrent()
+        assertEquals(5L, reader.state.value.readThrough)
+        count = 3
+        reader.visibleRows(0..1)
+        reader.read(root)
+        runCurrent()
+        assertTrue(marked.isEmpty())
+    }
+
+    @Test fun mentionClearedOnDesktopWhileViewingEditedRepliesNeedsNoWrite() = runTest {
+        var cleared = false
+        network = { path ->
+            when {
+                path.startsWith("/posts/") -> editedPair()
+                cleared -> membership(30, 0).put("reply_count", 2).toString()
+                else -> mentionOnly(5).toString()
+            }
+        }
+        val reader = reader(tracking)
+        reader.open(channel, root)
+        runCurrent()
+        assertEquals(5L, reader.state.value.readThrough)
+        cleared = true
+        reader.visibleRows(0..1)
+        reader.read(root)
+        runCurrent()
+        assertTrue(marked.isEmpty())
+    }
+
+    @Test fun incompleteHistoryAndUnexplainedNewerActivityCannotClearAnEditedMention() = runTest {
+        var incomplete = true
+        network = { path ->
+            when {
+                "fromPost=" in path -> throw IOException()
+                path.startsWith("/posts/") -> editedPair(more = incomplete)
+                incomplete -> mentionOnly(5).toString()
+                else -> mentionOnly(5, latest = 10).toString()
+            }
+        }
+        val reader = reader(tracking)
+        reader.open(channel, root)
+        runCurrent()
+        assertTrue(reader.state.value.hasMore)
+        reader.visibleRows(0..1)
+        reader.read(root)
+        runCurrent()
+        assertTrue(marked.isEmpty())
+        incomplete = false
+        reader.refresh()
+        runCurrent()
+        assertFalse(reader.state.value.hasMore)
+        reader.visibleRows(0..1)
+        reader.read(root)
+        runCurrent()
+        assertTrue(marked.isEmpty())
+    }
+
+    @Test fun aNewMentionArrivingDuringTheEditedReceiptSurvivesInTheOfflineList() = runTest {
+        network = { path ->
+            when {
+                path.contains("threads?") -> JSONObject().put("threads", JSONArray().put(mentionOnly(5))).toString()
+                path.startsWith("/posts/") -> editedPair()
+                marked.isEmpty() -> mentionOnly(5).toString()
+                else -> membership(9, 1, latest = 12).put("reply_count", 3).toString()
+            }
+        }
+        val reader = reader(tracking)
+        reader.showList(directory)
+        runCurrent()
+        reader.open(channel, root)
+        runCurrent()
+        reader.visibleRows(0..1)
+        reader.read(root)
+        runCurrent()
+        assertEquals(listOf(Triple(team, root, 9L)), marked)
+        network = { throw IOException() }
+        reader.showList(directory)
+        runCurrent()
+        val cached = reader.state.value.entries.single()
+        assertEquals(12L, cached.activity)
+        assertEquals(3, cached.post.replyCount)
+        assertEquals(9L, cached.viewedAt)
+        assertEquals(1, cached.unread)
+        assertEquals(1, cached.mentions)
+    }
+
+    @Test fun newerViewedTimeAloneDoesNotProveAnEditedMentionWasCleared() = runTest {
+        network = { path ->
+            if (path.startsWith("/posts/")) editedPair()
+            else mentionOnly(if (marked.isEmpty()) 5 else 9).toString()
+        }
+        val reader = reader(tracking)
+        reader.open(channel, root)
+        runCurrent()
+        reader.visibleRows(0..1)
+        reader.read(root)
+        runCurrent()
+        assertEquals(1, marked.size)
+        assertTrue(reader.state.value.readFailed)
+    }
+
+    @Test fun editingTheEarlierReplyDuringPreflightRequiresSeeingItsNewText() = runTest {
+        val oldCheck = CompletableDeferred<Unit>()
+        var changed = false
+        var holdNextCheck = false
+        network = { path ->
+            when {
+                path.startsWith("/posts/") -> {
+                    val page = JSONObject(editedPair())
+                    if (changed) page.getJSONObject("posts").getJSONObject(id(4))
+                        .put("edit_at", 11L).put("message", "New result")
+                    page.toString()
+                }
+                holdNextCheck -> {
+                    holdNextCheck = false
+                    oldCheck.await()
+                    mentionOnly(5).toString()
+                }
+                marked.isEmpty() -> mentionOnly(5).toString()
+                else -> membership(11, 0).put("reply_count", 2).toString()
+            }
+        }
+        val reader = reader(tracking)
+        reader.open(channel, root)
+        runCurrent()
+        holdNextCheck = true
+        reader.visibleRows(0..1)
+        reader.read(root)
+        runCurrent()
+        assertFalse(holdNextCheck)
+        changed = true
+        reader.visibleRows(IntRange.EMPTY)
+        reader.refresh()
+        runCurrent()
+        assertEquals("New result", reader.state.value.replies.first().text)
+        reader.visibleRows(0..0)
+        reader.read(root)
+        oldCheck.complete(Unit)
+        runCurrent()
+        assertTrue(marked.isEmpty())
+        reader.visibleRows(0..1)
+        reader.read(root)
+        runCurrent()
+        assertEquals(listOf(Triple(team, root, 11L)), marked)
+    }
+
     @Test fun staleCountRequiresOneEditedReplyAndFullHistory() {
         val entry = ThreadEntry(original.copy(replyCount = 1), activity = 5, unread = 2, viewedAt = 2)
         val reply = original.copy(id = id(5), edited = true, reply = true, createdAt = 5, rootId = root)

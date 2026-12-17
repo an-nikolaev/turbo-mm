@@ -60,6 +60,13 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.40.0")
+                Text(ui.channelText("Разбирайте непрочитанное по чатам. Смахните вправо, чтобы отметить чат прочитанным, или влево, чтобы пропустить. Переставляйте разделы над избранным в «Быстрых переходах».",
+                    "Catch up one chat at a time. Swipe right to mark read or left to skip. Rearrange Home shortcuts above Favorites."))
+                Text(ui.channelText("В «Ещё» есть общая лента активности и задачи. Удерживайте сообщение, чтобы добавить задачу и напоминание на этом устройстве.",
+                    "Find Activity and To-dos under More. Hold a message to create a task with a reminder on this device."))
+                Text(ui.channelText("Через «Поделиться» можно выбрать себя или другого пользователя. Под полем ввода появились @, команды, часы и приоритет, если сервер его поддерживает.",
+                    "Share to yourself or someone else. Find mentions, commands, scheduled send and supported priority labels below the message field."))
                 ReleaseHeading("0.36.0")
                 Text(ui.channelText("Поле ввода занимает всю ширину. Кнопки переехали под текст. Когда вы пишете ответ в несколько строк, последнее сообщение остаётся над полем.",
                     "The message field now spans the full width, with actions underneath. The latest message stays above the field as you type more lines."))

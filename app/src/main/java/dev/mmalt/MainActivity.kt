@@ -22,16 +22,19 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 class MainActivity : ComponentActivity() {
     private val shares by viewModels<SharedContentInbox>()
     private val notice = mutableStateOf<String?>(null)
+    private val todoTap = mutableStateOf<String?>(null)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         notice.value = BackgroundChecks.tap(intent)
+        todoTap.value = TodoReminders.tap(intent)
         shares.receive(intent)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("notice", notice.value)
+        outState.putString("todoTap", todoTap.value)
     }
 
     private val login by viewModels<LoginViewModel> {
@@ -56,6 +59,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         notice.value = if (savedInstanceState == null) BackgroundChecks.tap(intent) else savedInstanceState.getString("notice")
+        todoTap.value = if (savedInstanceState == null) TodoReminders.tap(intent) else savedInstanceState.getString("todoTap")
         if (savedInstanceState == null) shares.receive(intent)
         enableEdgeToEdge()
         val themes = ThemePreferences(getSharedPreferences("appearance", MODE_PRIVATE))
@@ -73,7 +77,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     val state by reader.state.collectAsStateWithLifecycle()
-                    CompositionLocalProvider(LocalSharedContent provides shares, LocalNoticeTap provides notice) {
+                    CompositionLocalProvider(LocalSharedContent provides shares, LocalNoticeTap provides notice,
+                        LocalTodoTap provides todoTap) {
                         AppSupport(reader) {
                             ReaderScreen(reader, state) { shares.clearPending(); login.signOut() }
                         }

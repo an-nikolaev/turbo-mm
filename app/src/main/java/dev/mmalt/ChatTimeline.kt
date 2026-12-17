@@ -14,10 +14,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
@@ -348,12 +350,12 @@ private fun TrackChannelProgress(
 @Composable
 internal fun NewMessagesDivider() {
     val ui = LocalStrings.current
-    val color = MaterialTheme.colorScheme.primary
-    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp).testTag("new-messages"), verticalAlignment = Alignment.CenterVertically) {
-        HorizontalDivider(Modifier.weight(1f), color = color.copy(alpha = .55f))
-        Text(ui.newMessages, Modifier.padding(horizontal = 10.dp), color = color,
-            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-        HorizontalDivider(Modifier.weight(1f), color = color.copy(alpha = .55f))
+    val dark = MaterialTheme.colorScheme.background.luminance() < .4f
+    val color = if (dark) Color(0xFFF3C36B) else Color(0xFF885B00)
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).testTag("new-messages"), verticalAlignment = Alignment.CenterVertically) {
+        HorizontalDivider(Modifier.weight(1f), color = if (dark) color else Color(0xFFD6A138))
+        Text(ui.newMessages, Modifier.padding(start = 10.dp), color = color,
+            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -370,9 +372,10 @@ private fun DayDivider(day: LocalDate) {
         else -> day.format((if (day.year == today.year) dayFormat else fullDayFormat).withLocale(ui.locale))
     }
     val tint = MaterialTheme.colorScheme.onSurfaceVariant
-    Row(Modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         HorizontalDivider(Modifier.weight(1f), color = tint.copy(alpha = .20f))
-        Text(label, Modifier.padding(horizontal = 12.dp), color = tint, style = MaterialTheme.typography.labelMedium)
+        Text(label, Modifier.padding(horizontal = 12.dp), color = tint, style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold)
         HorizontalDivider(Modifier.weight(1f), color = tint.copy(alpha = .20f))
     }
 }
@@ -448,6 +451,7 @@ private fun MessageRow(
                 if (post.reply) Text(ui.reply, Modifier.padding(start = 8.dp),
                     color = colors.primary, style = MaterialTheme.typography.labelMedium)
             }
+            if (!post.deleted) post.priority?.let { PriorityLabel(it) }
             val body = if (post.files.isEmpty()) post else post.copy(otherFiles = 0)
             if (body.hasBotCards || body.messageText(ui).isNotEmpty() || body.edited) {
                 if (folds != null) CollapsibleMessage(body, folds) else MessageContents(body)

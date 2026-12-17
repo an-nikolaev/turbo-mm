@@ -43,13 +43,18 @@ internal fun ReaderScreen(reader: ChatController, state: ChatState, signOut: () 
     var scheduledTab by rememberSaveable { mutableStateOf(false) }
     val draftScreen = showDrafts && !thread.visible && state.selected == null
     var showFeed by rememberSaveable { mutableStateOf(false) }
+    var extra by rememberSaveable(reader) { mutableStateOf<HomeShortcut?>(null) }
     val feedScreen = showFeed && feed != null && !thread.visible && state.selected == null
     val mentions = features.mentions
     val hasTabs = search != null && bookmarks != null && mentions != null
     var tab by rememberSaveable(reader) { mutableStateOf(MainTab.Chats) }
     val tabStates = rememberSaveableStateHolder()
     val focus = LocalFocusManager.current
-    val atRoot = state.selected == null && !thread.visible && !draftScreen && !feedScreen
+    val atRoot = state.selected == null && !thread.visible && !draftScreen && !feedScreen && extra == null
+    fun closeExtra() {
+        extra?.let { tabStates.removeState(it.tag) }
+        extra = null
+    }
     val active = !thread.visible && (state.selected != null || atRoot && tab == MainTab.Chats)
     fun selectTab(destination: MainTab) {
         if (destination == tab) return
@@ -98,7 +103,9 @@ internal fun ReaderScreen(reader: ChatController, state: ChatState, signOut: () 
         LocalCustomEmoji provides (features.emojis?.index?.collectAsStateWithLifecycle()?.value ?: CustomEmojiIndex.Empty),
         LocalBookmarks provides bookmarks, LocalThreadReader provides threads,
         LocalPeople provides features.people, LocalChannelManager provides features.channels,
+        LocalPrioritySupport provides remember(features) { features.api?.let { features.media::supportsPriority } },
         LocalWebDrafts provides features.webDrafts,
+        LocalTodos provides rememberTodos(reader, state.directory.selfId),
         LocalPostPreviews provides reader.postPreviews,
         LocalPostLinkHistory provides links,
         LocalRecentChats provides reader.visits,
@@ -115,12 +122,14 @@ internal fun ReaderScreen(reader: ChatController, state: ChatState, signOut: () 
         scheduled?.let { ScheduledFeedback(it) }
         BotResponseHost(reader.botActions, state.directory, if (thread.visible) thread.channelId else selected)
         PostToolHost(postActions.tools, state.directory)
+        TodoHost(state.directory)
         PeopleHost(state.directory, workspace.selected, reader::openById)
         ChannelManagementHost(state.directory, workspace.selected, onJoin = reader::openById)
         NoticeTap(reader, tab, showFeed, showDrafts) { channel, post ->
             features.channels?.let { if (it.panel is ChannelPanel.Info) it.close() }
             features.people?.let { if (it.dialog is PeopleDialog.Profile) it.dialog = null }
             selectTab(MainTab.Chats)
+            closeExtra()
             showFeed = false
             showDrafts = false
             threads.close()
@@ -129,8 +138,10 @@ internal fun ReaderScreen(reader: ChatController, state: ChatState, signOut: () 
             if (post == null || post.reply) reader.open(channel)
             if (post != null) openResult(post, System.currentTimeMillis(), reader.state.value.directory.names)
         }
-        SharedContentDialog(state.directory) { channel ->
+        SharedContentDialog(state.directory, reader::resolveChannel) { channel ->
             selectTab(MainTab.Chats)
+            closeExtra()
+            links.clear()
             showFeed = false
             showDrafts = false
             threads.close()
@@ -152,6 +163,7 @@ internal fun ReaderScreen(reader: ChatController, state: ChatState, signOut: () 
                         sidebar = visibleFolders, onToggleFolder = features.sidebar::toggle,
                         workspace = workspace, onWorkspace = { features.workspaces?.select(it) },
                         onThreads = { threads.showList(state.directory, workspace.selected) },
+                        onExtra = { extra = it },
                         onReactions = if (feed != null) ({ showFeed = true }) else null,
                         reactionCount = reactionCount,
                         onScheduled = if (scheduled != null) ({ scheduledTab = true; showDrafts = true }) else null,
@@ -205,6 +217,17 @@ internal fun ReaderScreen(reader: ChatController, state: ChatState, signOut: () 
             })
         if (feedScreen) ReactionFeedScreen(feed, state.directory, onBack = { showFeed = false },
             onOpen = { openResult(it, feed.fetchedAt(it.id)) }, teamId = workspace.selected)
+        if (state.selected == null && !thread.visible) extra?.let { screen ->
+            tabStates.SaveableStateProvider(screen.tag) {
+                when (screen) {
+                    HomeShortcut.CatchUp -> CatchUpScreen(reader, state.directory, visibleFolders, workspace.selected,
+                        ::closeExtra, reader::open)
+                    HomeShortcut.Activity -> ActivityScreen(reader, state.directory, workspace.selected,
+                        ::closeExtra, ::openResult) { threads.open(it.channelId, it.id) }
+                    else -> Unit
+                }
+            }
+        }
         reader.editor?.let { editor -> AppTheme(active = false) { EditPostDialog(editor, state.directory) } }
         if (thread.visible) AppTheme {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()) {
@@ -212,7 +235,8 @@ internal fun ReaderScreen(reader: ChatController, state: ChatState, signOut: () 
                     thread, state.directory,
                     onBack = back@{
                         if (links.back(reader)) return@back
-                        if (tab == MainTab.Chats && !showFeed && !showDrafts && thread.rootId != null && state.selected == null)
+                        if (tab == MainTab.Chats && extra == null && !showFeed && !showDrafts &&
+                            thread.rootId != null && thread.focusReply == null && state.selected == null)
                             threads.showList(state.directory, workspace.selected)
                         else threads.close()
                     },

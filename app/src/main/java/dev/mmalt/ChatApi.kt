@@ -300,6 +300,12 @@ internal fun JSONObject.toPost(id: String, channelId: String): ChatPost {
         deleted = deleted,
         system = type.startsWith("system_"),
         membership = isMembershipPost(type),
+        priority = if (hidden || text("root_id").isNotEmpty()) null
+            else when (optJSONObject("metadata")?.optJSONObject("priority")?.optString("priority")) {
+                "important" -> MessagePriority.Important
+                "urgent" -> MessagePriority.Urgent
+                else -> null
+            },
         authorOverride = if (webhook) props?.text("override_username").orEmpty() else "",
         rootId = text("root_id").takeIf(ID::matches).orEmpty(),
         replyCount = optInt("reply_count").coerceAtLeast(0),

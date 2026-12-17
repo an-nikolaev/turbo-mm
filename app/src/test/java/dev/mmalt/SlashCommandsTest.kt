@@ -33,6 +33,24 @@ class SlashCommandsTest {
     }
     private val noPost = MessageSender { _, _, _ -> throw AssertionError("Command became a post") }
 
+    @Test fun commandAndPriorityNeverRunTogetherRegardlessOfInputOrder() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val commands = SlashCommands(AccountApi("test") { throw AssertionError("Command executed") }, {}, io) { team }
+        val composer = MessageComposer(backgroundScope, store, noPost, {}, io, commands)
+        val draft = composer.open(room)
+        runCurrent()
+        composer.setPriority(room, MessagePriority.Important)
+        composer.edit(room, "/echo hello")
+        assertFalse(draft.value.canRunCommand())
+        composer.send(room)
+        runCurrent()
+        assertEquals(SendIssue.Rejected, draft.value.issue)
+        composer.setPriority(room, null)
+        composer.setPriority(room, MessagePriority.Urgent)
+        assertNull(draft.value.priority)
+        assertTrue(draft.value.canRunCommand())
+    }
+
     @Test fun failedPendingWriteBlocksExecutionAndLeavesThePreviouslySavedDraftIntact() = runTest {
         val io = StandardTestDispatcher(testScheduler)
         val commands = SlashCommands(AccountApi("test") { throw AssertionError("Command executed") }, {}, io) { team }

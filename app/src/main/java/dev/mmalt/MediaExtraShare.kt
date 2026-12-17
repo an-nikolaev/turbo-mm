@@ -88,7 +88,9 @@ private fun ChatChannel.recipient(directory: Directory, ui: UiStrings) =
     peerId?.let { directory.names[it] } ?: displayTitle(ui)
 
 @Composable
-internal fun SharedContentDialog(directory: Directory, onOpen: (ChatChannel) -> Unit) {
+internal fun SharedContentDialog(
+    directory: Directory, resolve: (suspend (String) -> ChatChannel?)? = null, onOpen: (ChatChannel) -> Unit,
+) {
     val inbox = LocalSharedContent.current ?: return
     val content = inbox.pending ?: return
     val composer = LocalComposer.current ?: return
@@ -96,7 +98,10 @@ internal fun SharedContentDialog(directory: Directory, onOpen: (ChatChannel) -> 
     key(inbox, content, directory.selfId) {
         val ui = LocalStrings.current
         val context = LocalContext.current
+        val people = LocalPeople.current
+        val created = remember { mutableMapOf<String, String>() }
         var query by remember { mutableStateOf("") }
+        var openError by remember(query) { mutableStateOf(false) }
         var channelId by remember { mutableStateOf<String?>(null) }
         val channel = directory.channels.firstOrNull { it.id == channelId }
         val target = channel?.let { MessageTarget(it.id) }
@@ -105,9 +110,30 @@ internal fun SharedContentDialog(directory: Directory, onOpen: (ChatChannel) -> 
         val scope = rememberCoroutineScope()
         var busy by remember { mutableStateOf(false) }
         var failed by remember { mutableStateOf(false) }
+        fun choose(row: ForwardRecipient) {
+            if (busy) return
+            failed = false
+            openError = false
+            if (row.channel != null) {
+                channelId = row.channel
+                return
+            }
+            val peer = row.peer ?: return
+            busy = true
+            scope.launch {
+                val id = created[peer] ?: people?.conversation(listOf(peer))?.also { created[peer] = it }
+                val destination = id?.let { resolve?.invoke(it) }
+                if (inbox.pending !== content) return@launch
+                if (destination != null && destination.id == id && destination.forwardPeer(directory.selfId) == peer) {
+                    channelId = destination.id
+                } else openError = true
+                busy = false
+            }
+        }
         val title = ui.mediaLabel("Share to a chat", "Поделиться в чате")
         val review = ui.mediaLabel("Add to draft", "Добавить в черновик")
-        val unavailable = draft == null || draft.locked || draft.pendingId != null || draft.storageError
+        fun MessageDraft.commandConflict() = text.isSlashCommand() || text.isEmpty() && content.text.isSlashCommand()
+        val unavailable = draft == null || draft.locked || draft.pendingId != null || draft.storageError || draft.commandConflict()
         AlertDialog(
             onDismissRequest = { if (!busy) inbox.clearPending() },
             title = { Text(if (channel == null) title else review) },
@@ -116,24 +142,25 @@ internal fun SharedContentDialog(directory: Directory, onOpen: (ChatChannel) -> 
                     if (content.text.isNotBlank()) Text(content.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     if (content.files.isNotEmpty()) Text("${ui.attachments} · ${content.files.size}")
                     if (channel == null) {
-                        OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text(ui.findChats) },
+                        OutlinedTextField(query, { query = it.take(128) }, singleLine = true, enabled = !busy,
+                            placeholder = { Text(ui.peopleText("Find people or chats", "Поиск людей и чатов")) },
                             modifier = Modifier.fillMaxWidth().testTag("share-query"))
-                        val results = remember(query, directory.channels, directory.names, ui) {
-                            val word = query.trim().removePrefix("~").removePrefix("@")
-                            directory.channels.filter { row ->
-                                word.isEmpty() || row.recipient(directory, ui).contains(word, true) ||
-                                    row.teamName.contains(word, true) || row.slug.contains(word, true)
-                            }
-                        }
-                        if (results.isEmpty()) Text(if (directory.fetchedAt == 0L) ui.loading else ui.noResults)
-                        LazyColumn(Modifier.heightIn(max = 300.dp)) {
-                            items(results, key = { it.id }) { row ->
-                                Column(Modifier.fillMaxWidth().testTag("share-to-${row.id}").clickable {
-                                    channelId = row.id
-                                    failed = false
-                                }.padding(vertical = 10.dp)) {
-                                    Text(row.recipient(directory, ui), style = MaterialTheme.typography.titleSmall)
-                                    if (row.teamName.isNotBlank()) Text(row.teamName, style = MaterialTheme.typography.bodySmall)
+                        val (results, searching, offline) = recipientMatches(directory, query.trim(), resolve != null)
+                        if (busy || searching) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (openError || offline) Text(
+                            if (openError) ui.peopleText("Could not open chat. Try again.", "Не удалось открыть чат. Повторите попытку.")
+                            else ui.peopleText("People search unavailable", "Поиск людей недоступен"),
+                            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        if (results.isEmpty() && !searching && !offline)
+                            Text(if (directory.fetchedAt == 0L) ui.loading else ui.noResults)
+                        key(query) {
+                            LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                                items(results, key = { it.key }) { row ->
+                                    Column(Modifier.fillMaxWidth().testTag("share-to-${row.channel ?: row.key}")
+                                        .clickable(enabled = !busy) { choose(row) }.padding(vertical = 10.dp)) {
+                                        Text(row.title, style = MaterialTheme.typography.titleSmall)
+                                        Text(row.detail, style = MaterialTheme.typography.bodySmall)
+                                    }
                                 }
                             }
                         }
@@ -145,6 +172,10 @@ internal fun SharedContentDialog(directory: Directory, onOpen: (ChatChannel) -> 
                         if (content.files.isNotEmpty()) Text(ui.mediaLabel(
                             "Adding files uploads them to Mattermost.", "При добавлении файлы загрузятся в Mattermost."))
                         if (draft?.loading == true || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else if (draft?.commandConflict() == true) Text(ui.mediaLabel(
+                            "Cannot combine shared content with a slash command. Edit the draft or choose another chat.",
+                            "Нельзя объединить содержимое с командой. Измените черновик или выберите другой чат."),
+                            color = MaterialTheme.colorScheme.error)
                         else if (unavailable || failed) Text(ui.mediaLabel(
                             "Could not add to the draft. Check the draft, file access and number of files.",
                             "Не удалось дополнить черновик. Проверьте его состояние, доступ к файлам и их количество."),
@@ -164,7 +195,7 @@ internal fun SharedContentDialog(directory: Directory, onOpen: (ChatChannel) -> 
                             val granted = withContext(Dispatchers.IO) { content.files.all(context::canReadSharedFile) }
                             if (inbox.pending !== content) return@launch
                             val current = state.value
-                            if (!granted || current.locked || current.pendingId != null || current.storageError ||
+                            if (!granted || current.locked || current.pendingId != null || current.storageError || current.commandConflict() ||
                                 content.files.isNotEmpty() && !attachments.add(target, content.files, composer)) {
                                 failed = true
                                 busy = false

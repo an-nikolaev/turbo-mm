@@ -16,10 +16,12 @@ internal enum class Delivery { Waiting, Sending, Rejected, Unconfirmed }
 internal data class Outgoing(
     val id: String, val target: MessageTarget, val text: String, val files: List<Attachment>,
     val at: Long, val delivery: Delivery = Delivery.Waiting, val sequence: Long = at,
+    val priority: MessagePriority? = null,
 ) {
     val key get() = "thread:${target.channelId}:outbox:$id"
     fun encode() = JSONObject().put("id", id).put("channel", target.channelId).put("root", target.rootId)
         .put("text", text).put("files", JSONArray(files.map { it.toJson() }))
+        .put("priority", priority?.wire)
         .put("at", at).put("delivery", delivery.name).put("sequence", sequence).toString()
 
     companion object {
@@ -29,8 +31,12 @@ internal data class Outgoing(
             val files = raw.getJSONArray("files")
             val state = Delivery.entries.firstOrNull { it.name == raw.optString("delivery") } ?: return null
             val at = raw.getLong("at")
+            val priority = if (raw.isNull("priority")) null else {
+                if (target.rootId.isNotEmpty() || raw.getString("text").isSlashCommand()) return null
+                MessagePriority.parse(raw.optString("priority")) ?: return null
+            }
             val item = Outgoing(raw.getString("id"), target, raw.getString("text"), files.attachments(),
-                at, if (state == Delivery.Sending) Delivery.Unconfirmed else state, raw.optLong("sequence", at))
+                at, if (state == Delivery.Sending) Delivery.Unconfirmed else state, raw.optLong("sequence", at), priority)
             return item.takeIf { it.key == key && it.files.size == files.length() &&
                 threadIdPattern.matches(target.channelId) && (target.rootId.isEmpty() || threadIdPattern.matches(target.rootId)) &&
                 (it.text.isNotBlank() || it.files.isNotEmpty()) && it.id.isNotBlank() }
@@ -239,7 +245,7 @@ internal class Outbox(
                     current = next
                     val attempt = async(io) {
                         try {
-                            Result.success(sender.send(next.target, next.text, next.id, next.files.map { it.id }))
+                            Result.success(sender.send(next.target, next.text, next.id, next.files.map { it.id }, next.priority))
                         } catch (e: Exception) {
                             currentCoroutineContext().ensureActive()
                             Result.failure(e)

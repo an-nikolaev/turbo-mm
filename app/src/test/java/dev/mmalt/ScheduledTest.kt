@@ -93,6 +93,22 @@ class ScheduledTest {
         assertTrue(storage.isEmpty())
     }
 
+    @Test fun priorityCannotBeSilentlyDroppedByScheduling() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val api = ScheduledApi("fake") { throw AssertionError("Priority post scheduled") }
+        val reader = ScheduledReader(backgroundScope, api, {}, dispatcher)
+        reader.updateDirectory(directory)
+        val composer = MessageComposer(backgroundScope, cache, noSend, {}, dispatcher)
+        val target = MessageTarget(room)
+        val state = composer.open(target)
+        runCurrent()
+        composer.edit(target, "urgent")
+        composer.setPriority(target, MessagePriority.Urgent)
+        composer.schedule(target, reader, at)
+        runCurrent()
+        assertEquals(MessageDraft("urgent", priority = MessagePriority.Urgent), state.value)
+    }
+
     @Test fun schedulingAfterTimeoutRestoresTheDraftAndReconcilesByGetOnly() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val methods = mutableListOf<String>()

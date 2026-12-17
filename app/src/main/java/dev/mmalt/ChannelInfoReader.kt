@@ -25,6 +25,7 @@ internal class ChannelInfoReader(
     private val cache: FeatureCache,
     private val expired: () -> Unit,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val showMembers: Boolean = false,
 ) {
     private val changes = MutableStateFlow(ChannelInfo())
     val state = changes.asStateFlow()
@@ -33,16 +34,23 @@ internal class ChannelInfoReader(
     private var queued = false
     private var restored = false
     private var directoryHasBanner = false
+    private var countRequest: Job? = null
+    private val counts = linkedMapOf<String, Pair<Long, Int>>()
+    private var countEnabled = false
 
     fun open(channelId: String, directory: Directory) {
         close()
-        if (!threadIdPattern.matches(channelId) || directory.channels.none { it.id == channelId }) return
+        if (!threadIdPattern.matches(channelId)) return
+        val channel = directory.channels.firstOrNull { it.id == channelId } ?: return
+        countEnabled = showMembers && (channel.kind == ChannelKind.Public || channel.kind == ChannelKind.Private)
         directoryHasBanner = channelId in directory.banners
-        changes.value = ChannelInfo(channelId, banner = directory.banners[channelId])
+        changes.value = ChannelInfo(channelId, banner = directory.banners[channelId],
+            memberCount = counts[channelId]?.second.takeIf { countEnabled })
         refresh()
     }
 
     fun directory(directory: Directory) {
+        if (counts.isNotEmpty()) counts.keys.retainAll(directory.channels.mapTo(hashSetOf()) { it.id })
         val id = state.value.channelId ?: return
         if (directory.channels.none { it.id == id }) return close()
         directoryHasBanner = id in directory.banners
@@ -50,6 +58,7 @@ internal class ChannelInfoReader(
     }
 
     fun pause() {
+        countRequest?.cancel()
         request?.cancel()
         request = null
         queued = false
@@ -64,6 +73,28 @@ internal class ChannelInfoReader(
     fun refresh(channelId: String? = null) {
         val id = state.value.channelId ?: return
         if (channelId != null && channelId != id) return
+        if (countEnabled && countRequest?.isActive != true &&
+            (counts[id]?.first ?: Long.MIN_VALUE) <= System.nanoTime()) {
+            countRequest = scope.launch {
+                // A fast switch should not compete with loading the conversation.
+                delay(900)
+                val count = try {
+                    withContext(io) {
+                        val row = JSONObject(http.request("/channels/$id/stats", null))
+                        row.optInt("member_count").takeIf { it > 0 && row.optString("channel_id") == id }
+                    }
+                } catch (error: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    if (error is ChatHttpException && error.status == 401) denied(id, error)
+                    null
+                }
+                if (count != null && state.value.channelId == id) {
+                    counts[id] = System.nanoTime() + 300_000_000_000L to count
+                    if (counts.size > 64) counts.remove(counts.keys.first())
+                    changes.value = state.value.copy(memberCount = count)
+                }
+            }
+        }
         if (request?.isActive == true) {
             queued = true
             return
@@ -140,6 +171,7 @@ internal class ChannelInfoReader(
         when (error.status) {
             401 -> { close(); expired() }
             403, 404 -> {
+                counts.remove(id)
                 close()
                 persist(ChannelInfo(id))
             }

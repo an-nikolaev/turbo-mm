@@ -20,7 +20,7 @@ import androidx.compose.ui.window.DialogProperties
 
 internal val UiStrings.settingsTitle get() = channelText("Настройки", "Settings")
 
-private enum class Setting { Theme, Language, Messages, Media, Schedule, WhatsNew, Diagnostics, SignOut }
+private enum class Setting { Theme, Language, Shortcuts, Messages, Media, Schedule, WhatsNew, Diagnostics, SignOut }
 
 @Composable
 internal fun SettingsPage(onSignOut: () -> Unit, dismiss: () -> Unit) {
@@ -50,6 +50,7 @@ internal fun SettingsPage(onSignOut: () -> Unit, dismiss: () -> Unit) {
                             AppLanguage.English -> "English"
                         }
                         Option(ui.language, "language", language) { selected = Setting.Language }
+                        Option(ui.shortcutsTitle, "home-shortcuts") { selected = Setting.Shortcuts }
                         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("animate-emoji")
                             .toggleable(prefs.animatedEmoji, role = Role.Switch, onValueChange = prefs::animateEmoji)
                             .padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -101,6 +102,7 @@ internal fun SettingsPage(onSignOut: () -> Unit, dismiss: () -> Unit) {
             }
             when (selected) {
                 Setting.Theme -> ThemeDialog(close)
+                Setting.Shortcuts -> ShortcutSettings(prefs, close)
                 Setting.Messages -> MessageLayoutDialog(prefs, close)
                 Setting.Language -> LanguageDialog(close)
                 Setting.Media -> MediaSettingsDialog(close)

@@ -37,6 +37,7 @@ internal class ChatController(
     private val scope = CoroutineScope(parent.coroutineContext + session)
     val features = createFeatures?.invoke(scope)
     val postPreviews = PostPreviewReader(scope, source, io, expired)
+    val highlights = ChatHighlights(source, cache, features?.threads, io, expired)
     val editor = features?.edits?.let { api ->
         PostEditor(scope, api, io, expired, features.attachments,
             savedFiles = { edited(it, it.text, it) }) { post, text -> edited(post, text, null) }
@@ -144,6 +145,7 @@ internal class ChatController(
                     val missing = listOfNotNull(thread.focusReply, root.takeIf { thread.root == null })
                     for (id in missing) {
                         postPreviews.invalidate(id, deleted = true)
+                        highlights.hide(id)
                         linkHistory.invalidate(thread.channelId, id)
                     }
                 }
@@ -290,6 +292,7 @@ internal class ChatController(
                     val channel = change.channelId
                     if (channel != null) recent.remove(channel)
                     if (post.deleted) {
+                        highlights.hide(post.id)
                         features?.bookmarks?.hidePost(post.id)
                         features?.search?.hidePost(post.id)
                         features?.mentions?.hidePost(post.id)
@@ -771,6 +774,7 @@ internal class ChatController(
                 error is ChatHttpException && error.status == 403 -> denied(id)
                 error is ChatHttpException && error.status == 404 -> {
                     postPreviews.invalidate(sourcePost.id, deleted = true)
+                    highlights.hide(sourcePost.id)
                     linkHistory.invalidate(id, sourcePost.id)
                     recent.remove(id)
                     current = current.copy(timeline = Timeline(), timelineSync = SyncState(issue = SyncIssue.Missing))
@@ -1111,6 +1115,7 @@ internal class ChatController(
                 unreadWindow = current.unreadWindow?.withoutPost(), timelineSync = SyncState())
         }
         features.threads.updateText(channel, post.id, "", post.rootId, removed = true)
+        highlights.hide(post.id)
         if (features.threads.state.value.rootId == post.id) features.threads.close() else features.threads.refresh()
         features.bookmarks?.hidePost(post.id)
         features.search?.hidePost(post.id)

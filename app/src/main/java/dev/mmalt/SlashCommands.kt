@@ -16,7 +16,7 @@ internal fun String.isSlashCommand() = startsWith('/') && !startsWith("//")
 private val triggerPattern = Regex("[a-zA-Z0-9_.-][a-zA-Z0-9_./-]{0,127}")
 internal fun String.slashTrigger() = drop(1).takeWhile { !it.isWhitespace() }
 internal fun MessageDraft.canRunCommand() =
-    files.isEmpty() && text.isSlashCommand() && triggerPattern.matches(text.slashTrigger())
+    priority == null && files.isEmpty() && text.isSlashCommand() && triggerPattern.matches(text.slashTrigger())
 
 internal data class SlashSuggestion(val trigger: String, val hint: String, val description: String)
 internal data class SlashCatalog(val commands: List<SlashSuggestion> = emptyList(), val failed: Boolean = false)

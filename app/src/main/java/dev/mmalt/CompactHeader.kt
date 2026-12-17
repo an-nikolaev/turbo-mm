@@ -28,6 +28,7 @@ internal fun CompactHeader(
     noticeIsError: Boolean = false,
     statusAction: (@Composable () -> Unit)? = null,
     onTitle: (() -> Unit)? = null,
+    subtitle: String? = null,
 ) {
     val ui = LocalStrings.current
     val colors = MaterialTheme.colorScheme
@@ -42,14 +43,14 @@ internal fun CompactHeader(
             val fullLabelWidth = if (sync.issue != null) 200.dp else 136.dp
             val compact = statusWidth < fullLabelWidth * LocalDensity.current.fontScale
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    title, Modifier.weight(1f).then(
-                        if (onTitle == null) Modifier else Modifier.clickable(onClick = onTitle)
-                            .padding(vertical = 10.dp)
-                    ).padding(end = 8.dp),
-                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
-                    color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+                Column(Modifier.weight(1f).then(
+                    if (onTitle == null) Modifier else Modifier.clickable(onClick = onTitle).heightIn(min = 44.dp)
+                ).padding(end = 8.dp), verticalArrangement = Arrangement.Center) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                        color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Box(Modifier.widthIn(max = statusWidth)) {
                     if (statusAction != null) statusAction()
                     else if (notice == null) SyncStatus(sync, fetched, connected, compact = compact)

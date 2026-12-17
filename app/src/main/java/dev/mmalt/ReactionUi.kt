@@ -1,5 +1,7 @@
 package dev.mmalt
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -11,6 +13,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -150,16 +156,18 @@ internal fun PostReactions(post: ChatPost) {
     }
     if (counts.isNotEmpty() || writes.values.any { it.pending }) {
         val colors = MaterialTheme.colorScheme
-        FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val chip = RoundedCornerShape(7.dp)
+        val neutral = colors.onSurface.copy(alpha = .075f)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             for ((name, count) in counts) {
                 val key = "$name:$user"
                 val mine = key in keys
                 val label = catalog?.label(name) ?: quickEmoji.firstOrNull { it.name == name }?.unicode ?: ":$name:"
                 Surface(modifier = Modifier.minimumInteractiveComponentSize(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (mine) colors.primaryContainer else colors.surfaceContainerHigh,
-                    contentColor = if (mine) colors.onPrimaryContainer else colors.onSurface) {
+                    shape = chip,
+                    border = if (mine) BorderStroke(1.dp, colors.primary) else null,
+                    color = if (mine) colors.primary.copy(alpha = .12f) else neutral,
+                    contentColor = if (mine) colors.primary else colors.onSurfaceVariant) {
                     Row(Modifier.testTag("reaction-${post.id}-$name").semantics {
                         selected = mine
                         contentDescription = "$name, $count" + if (mine) ui.yourReaction else ""
@@ -182,10 +190,21 @@ internal fun PostReactions(post: ChatPost) {
                     }
                 }
             }
-            if (user.isNotBlank()) Surface(onClick = { choosing = true }, shape = RoundedCornerShape(12.dp),
-                color = colors.surfaceContainerHigh, modifier = Modifier.testTag("add-reaction-${post.id}")
+            if (user.isNotBlank()) Surface(onClick = { choosing = true }, shape = chip,
+                color = neutral, modifier = Modifier.testTag("add-reaction-${post.id}")
                     .semantics { contentDescription = ui.addReaction }) {
-                Text("＋", Modifier.padding(horizontal = 9.dp, vertical = 5.dp), style = MaterialTheme.typography.bodyMedium)
+                Canvas(Modifier.padding(horizontal = 8.dp, vertical = 5.dp).size(20.dp)) {
+                    val unit = size.minDimension / 24f
+                    val ink = colors.onSurfaceVariant
+                    val line = Stroke(2 * unit, cap = StrokeCap.Round)
+                    fun at(x: Int, y: Int) = Offset(x * unit, y * unit)
+                    drawArc(ink, -15f, 300f, false, at(2, 4), Size(18 * unit, 18 * unit), style = line)
+                    drawCircle(ink, 1.1f * unit, at(8, 11))
+                    drawCircle(ink, 1.1f * unit, at(14, 11))
+                    drawArc(ink, 35f, 110f, false, at(7, 9), Size(8 * unit, 8 * unit), style = line)
+                    drawLine(ink, at(16, 5), at(22, 5), line.width, StrokeCap.Round)
+                    drawLine(ink, at(19, 2), at(19, 8), line.width, StrokeCap.Round)
+                }
             }
         }
     }

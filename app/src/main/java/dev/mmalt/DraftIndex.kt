@@ -10,6 +10,7 @@ internal data class DraftPreview(
     val files: List<String>,
     val updatedAt: Long,
     val issue: SendIssue?,
+    val priority: MessagePriority? = null,
 )
 
 internal data class DraftIndex(
@@ -21,7 +22,7 @@ internal data class DraftIndex(
 internal data class StoredDraft(val draft: MessageDraft, val updatedAt: Long = 0L) {
     fun preview(target: MessageTarget): DraftPreview? {
         if (draft.text.isBlank() && draft.files.isEmpty()) return null
-        return DraftPreview(target, draft.text.take(500), draft.files.map { it.name }, updatedAt, draft.issue)
+        return DraftPreview(target, draft.text.take(500), draft.files.map { it.name }, updatedAt, draft.issue, draft.priority)
     }
 }
 
@@ -30,8 +31,12 @@ internal suspend fun FeatureCache.readDraft(target: MessageTarget): StoredDraft?
     val json = read(target.key)?.let(::JSONObject) ?: return null
     val pending = json.optString("pending").takeIf { it.isNotBlank() }
     val at = json.optLong("scheduled_at").takeIf { it > 0L && pending != null }
+    val priority = if (json.isNull("priority")) null else {
+        require(target.rootId.isEmpty() && at == null)
+        requireNotNull(MessagePriority.parse(json.getString("priority")))
+    }
     val files = json.optJSONArray("files") ?: JSONArray()
-    val draft = MessageDraft(json.getString("text"), pendingId = pending, scheduledAt = at,
+    val draft = MessageDraft(json.getString("text"), pendingId = pending, scheduledAt = at, priority = priority,
         files = List(files.length()) { checkNotNull(files.getJSONObject(it).toAttachment()) },
         issue = when {
             at != null -> SendIssue.ScheduleUnknown

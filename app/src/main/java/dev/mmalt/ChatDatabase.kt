@@ -111,6 +111,27 @@ internal interface ChatDao {
         ORDER BY p.createdAt DESC, p.id DESC LIMIT 48""")
     suspend fun recentMentions(owner: String, handle: String): List<PostRow>
 
+    // Bound both the number of conversations and the window within each history.
+    @Query("""SELECT p.* FROM (SELECT t.channelId FROM timelines t JOIN channels c ON c.id = t.channelId
+        WHERE c.kind IN ('Direct', 'Group') ORDER BY t.fetchedAt DESC, t.channelId LIMIT 24) recent
+        CROSS JOIN posts p
+        WHERE (SELECT selfId FROM directory WHERE slot = 0) = :owner
+          AND p.rowid IN (SELECT rowid FROM posts WHERE channelId = recent.channelId ORDER BY ordinal LIMIT 32)
+          AND p.deleted = 0 AND p.system = 0 AND p.userId != :owner AND p.reply = 0 AND p.rootId = ''
+          AND (p.caption IS NULL OR p.caption != 'Disappearing')
+        ORDER BY p.createdAt DESC, p.id DESC LIMIT 80""")
+    fun recentDirectPosts(owner: String): List<PostRow>
+
+    @Query("""SELECT p.* FROM posts p WHERE p.channelId = :channel
+        AND (SELECT selfId FROM directory WHERE slot = 0) = :owner
+        AND (p.rootId = '' OR NOT EXISTS (SELECT 1 FROM posts r WHERE r.channelId = p.channelId
+            AND r.id = p.rootId AND (r.deleted = 1 OR r.caption = 'Disappearing')))
+        ORDER BY p.ordinal LIMIT 32""")
+    fun previewPosts(owner: String, channel: String): List<PostRow>
+
+    @Query("SELECT * FROM profiles WHERE id IN (:ids)")
+    fun previewNames(ids: List<String>): List<ProfileRow>
+
     @Query("SELECT * FROM profiles")
     fun profileNames(): List<ProfileRow>
 
@@ -127,7 +148,7 @@ internal interface ChatDao {
     fun updateText(channelId: String, postId: String, text: String)
 
     @Query("""UPDATE posts SET deleted = 1, text = '', imageIds = '', files = '', reactions = '', authorOverride = '',
-        linkPreview = NULL, cardsJson = NULL, webhook = 0, iconUrl = NULL WHERE id = :id AND channelId = :channel""")
+        linkPreview = NULL, cardsJson = NULL, webhook = 0, iconUrl = NULL, priority = NULL WHERE id = :id AND channelId = :channel""")
     fun clearPost(channel: String, id: String)
 
     @Query("SELECT ordinal FROM posts WHERE channelId = :channelId AND id = :id")
@@ -182,7 +203,7 @@ internal interface ChatDao {
 
 @Database(
     entities = [DirectoryRow::class, ChannelRow::class, ProfileRow::class, TimelineRow::class, PostRow::class, ExtraRow::class, ReadPosition::class],
-    version = 11,
+    version = 12,
     exportSchema = false,
 )
 @TypeConverters(ImageIdConverter::class)
@@ -259,15 +280,26 @@ internal abstract class ChatDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE posts ADD COLUMN membership INTEGER NOT NULL DEFAULT 0")
             }
         }
+        private val messagePriority = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE posts ADD COLUMN priority TEXT")
+            }
+        }
         fun open(context: Context, name: String): ChatDatabase =
             Room.databaseBuilder(context.applicationContext, ChatDatabase::class.java, name)
                 .addMigrations(upgrade, addAccountLabels, addReadingProgress, addReactions, addFollowing,
-                    addCaptions, addAttachmentsAndParticipants, linkPreviews, botCards, membershipPosts).build()
+                    addCaptions, addAttachmentsAndParticipants, linkPreviews, botCards, membershipPosts, messagePriority).build()
     }
 }
 
 internal class RoomChatCache(private val db: ChatDatabase) : ChatCache, FeatureCache, OutboxStore {
     private val dao = db.chatDao()
+
+    suspend fun highlights(owner: String, channel: String? = null) = db.withTransaction {
+        val rows = if (channel == null) dao.recentDirectPosts(owner) else dao.previewPosts(owner, channel)
+        val names = dao.previewNames(rows.map { it.post.userId }.distinct()).associate { it.id to it.name }
+        Timeline(rows.map { it.post }, names = names)
+    }
 
     suspend fun searchLocal(query: String, directory: Directory, usernames: Map<String, String> = emptyMap()) =
         searchLocal(query, LocalSearchSource(directory), usernames)

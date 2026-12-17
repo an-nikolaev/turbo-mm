@@ -33,10 +33,12 @@ internal fun Directory.forwardRecipients(
     query: String, ui: UiStrings, users: List<Person>, allowNew: Boolean,
 ): List<ForwardRecipient> {
     val peopleOnly = query.startsWith('@')
-    val term = query.removePrefix("@").trim()
+    val channelsOnly = query.startsWith('~')
+    val term = query.removePrefix("@").removePrefix("~").trim()
     val direct = channels.mapNotNull { channel -> channel.forwardPeer(selfId)?.let { it to channel } }.toMap()
     val rows = linkedMapOf<String, ForwardRecipient>()
     fun person(user: Person) {
+        if (channelsOnly) return
         val channel = direct[user.id]?.id
         if (channel == null && !allowNew) return
         val title = if (user.id == selfId) ui.you else user.name
@@ -55,9 +57,11 @@ internal fun Directory.forwardRecipients(
     suggestions.forEach(::person)
     for (channel in channels) {
         val peer = channel.forwardPeer(selfId)
-        if (peer == selfId || peopleOnly && peer == null) continue
+        if (peer == selfId || peopleOnly && peer == null ||
+            channelsOnly && channel.kind !in listOf(ChannelKind.Private, ChannelKind.Public)) continue
         val title = names[peer] ?: channel.displayTitle(ui)
-        if (!title.contains(term, true) && !channel.slug.contains(term, true)) continue
+        if (!title.contains(term, true) && !channel.slug.contains(term, true) &&
+            (peopleOnly || !channel.teamName.contains(term, true))) continue
         if (peer != null) person(Person(peer, title))
         else {
             val detail = when (channel.kind) {
@@ -85,14 +89,13 @@ internal fun Directory.forwardRecipients(
     }
 }
 
+internal data class RecipientMatches(val rows: List<ForwardRecipient>, val searching: Boolean, val failed: Boolean)
+
 @Composable
-internal fun ForwardDialog(directory: Directory, close: () -> Unit, forward: suspend (String, String?) -> Boolean) {
+internal fun recipientMatches(directory: Directory, filter: String, allowNew: Boolean = true): RecipientMatches {
     val ui = LocalStrings.current
     val people = LocalPeople.current
-    val scope = rememberCoroutineScope()
-    var query by remember { mutableStateOf("") }
-    val filter = query.trim()
-    val term = filter.removePrefix("@").trim()
+    val term = if (filter.startsWith('~')) "" else filter.removePrefix("@").trim()
     var remote by remember(people, term) { mutableStateOf(emptyList<Person>()) }
     var searching by remember(people, term) { mutableStateOf(people != null && term.isNotEmpty()) }
     var failed by remember(people, term) { mutableStateOf(false) }
@@ -104,9 +107,20 @@ internal fun ForwardDialog(directory: Directory, close: () -> Unit, forward: sus
         failed = result == null
         searching = false
     }
-    val rows = remember(directory, filter, remote, people, ui) {
-        directory.forwardRecipients(filter, ui, remote + people?.recent(term).orEmpty(), people != null)
+    val rows = remember(directory, filter, remote, people, ui, allowNew) {
+        directory.forwardRecipients(filter, ui, remote + people?.recent(term).orEmpty(), allowNew && people != null)
     }
+    return RecipientMatches(rows, searching, failed)
+}
+
+@Composable
+internal fun ForwardDialog(directory: Directory, close: () -> Unit, forward: suspend (String, String?) -> Boolean) {
+    val ui = LocalStrings.current
+    val people = LocalPeople.current
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    val filter = query.trim()
+    val (rows, searching, failed) = recipientMatches(directory, filter)
     var opening by remember { mutableStateOf(false) }
     var error by remember(filter) { mutableStateOf(false) }
     // Retry a failed directory refresh without creating the conversation a second time.

@@ -34,13 +34,23 @@ internal data class MessageTarget(val channelId: String, val rootId: String = ""
 
 internal data class SentMessage(val target: MessageTarget, val postId: String)
 
+internal enum class MessagePriority(val wire: String) {
+    Important("important"), Urgent("urgent");
+
+    companion object {
+        fun parse(value: String) = entries.firstOrNull { it.wire == value }
+    }
+}
+
 internal fun interface MessageSender {
     suspend fun send(target: MessageTarget, text: String, pendingId: String): String
 
     suspend fun lookup(item: Outgoing): DeliveryReceipt? = null
 
-    suspend fun send(target: MessageTarget, text: String, pendingId: String, fileIds: List<String>): String {
-        require(fileIds.isEmpty())
+    suspend fun send(
+        target: MessageTarget, text: String, pendingId: String, fileIds: List<String>, priority: MessagePriority? = null,
+    ): String {
+        require(fileIds.isEmpty() && priority == null)
         return send(target, text, pendingId)
     }
 }
@@ -54,13 +64,19 @@ internal class MattermostSender(
     override suspend fun send(target: MessageTarget, text: String, pendingId: String) =
         send(target, text, pendingId, emptyList())
 
-    override suspend fun send(target: MessageTarget, text: String, pendingId: String, fileIds: List<String>): String {
+    override suspend fun send(
+        target: MessageTarget, text: String, pendingId: String, fileIds: List<String>, priority: MessagePriority?,
+    ): String {
         require(id.matches(target.channelId) && (target.rootId.isEmpty() || id.matches(target.rootId)))
         require((text.isNotBlank() || fileIds.isNotEmpty()) && pendingId.isNotBlank() && fileIds.all(id::matches))
         val body = JSONObject().put("channel_id", target.channelId).put("message", text)
             .put("pending_post_id", pendingId)
         if (target.rootId.isNotEmpty()) body.put("root_id", target.rootId)
         if (fileIds.isNotEmpty()) body.put("file_ids", JSONArray(fileIds))
+        if (priority != null) {
+            require(target.rootId.isEmpty() && !text.isSlashCommand())
+            body.put("metadata", JSONObject().put("priority", JSONObject().put("priority", priority.wire)))
+        }
         val request = Request.Builder().url("$SERVER/api/v4/posts")
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/json")
@@ -100,6 +116,7 @@ internal data class MessageDraft(
     val storageError: Boolean = false,
     val files: List<Attachment> = emptyList(),
     val scheduledAt: Long? = null,
+    val priority: MessagePriority? = null,
 ) {
     val fileIds get() = files.map { it.id }
     val locked get() = loading || sending || issue == SendIssue.ScheduleUnknown
@@ -200,6 +217,7 @@ internal class MessageComposer(
                     else cache.write(target.key, JSONObject().put("text", draft.text)
                         .put("updated_at", timestamp)
                         .put("scheduled_at", draft.scheduledAt)
+                        .put("priority", draft.priority?.wire)
                         .put("files", JSONArray(draft.files.map { it.toJson() }))
                         .put("pending", draft.pendingId).toString())
                     // Room can skip a write when membership was revoked or the entry exceeds its size limit.
@@ -236,7 +254,7 @@ internal class MessageComposer(
     suspend fun draftForSync(target: MessageTarget): DraftContents? {
         if (target.channelId !in accessible || outbox?.items?.value?.any { it.target == target } == true) return null
         val draft = open(target).first { !it.loading }
-        if (draft.locked || draft.pendingId != null || draft.storageError || draft.issue != null) return null
+        if (draft.locked || draft.pendingId != null || draft.storageError || draft.issue != null || draft.priority != null) return null
         return DraftContents(draft.text, draft.files)
     }
 
@@ -261,7 +279,7 @@ internal class MessageComposer(
         val old = editor.state.value
         if (old.locked || old.text == text) return
         editor.restoreFailed = false
-        editor.state.value = MessageDraft(text = text, storageError = old.storageError, files = old.files)
+        editor.state.value = MessageDraft(text = text, storageError = old.storageError, files = old.files, priority = old.priority)
         editor.updatedAt = System.currentTimeMillis()
         if (old.text.isBlank() != text.isBlank()) editor.publish()
         editor.save?.cancel()
@@ -269,6 +287,14 @@ internal class MessageComposer(
             delay(150)
             editor.persist()
         }
+    }
+
+    fun setPriority(target: MessageTarget, value: MessagePriority?) {
+        val editor = editors[target] ?: return
+        val draft = editor.state.value
+        if (target.rootId.isNotEmpty() || draft.locked || draft.pendingId != null || draft.priority == value ||
+            editor.restoreFailed || value != null && draft.text.isSlashCommand()) return
+        editor.keepDraft(draft.copy(priority = value), draft.files)
     }
 
     fun attach(target: MessageTarget, file: Attachment): Boolean {
@@ -296,7 +322,7 @@ internal class MessageComposer(
         restoreFailed = false
         state.value = if (draft.text.isSlashCommand() && draft.issue == SendIssue.Unconfirmed)
             draft.copy(files = files)
-        else MessageDraft(text = draft.text, storageError = draft.storageError, files = files)
+        else MessageDraft(text = draft.text, storageError = draft.storageError, files = files, priority = draft.priority)
         updatedAt = System.currentTimeMillis()
         publish()
         save?.cancel()
@@ -350,7 +376,8 @@ internal class MessageComposer(
             if (outbox != null && !confirmRetry) {
                 // The durable queue and the draft share one Room transaction, including attachments.
                 try {
-                    editor.moveToOutbox(Outgoing(pending, target, draft.text, draft.files, System.currentTimeMillis()))
+                    editor.moveToOutbox(Outgoing(pending, target, draft.text, draft.files, System.currentTimeMillis(),
+                        priority = draft.priority))
                     editor.state.value = MessageDraft()
                     editor.publish()
                 } catch (e: Exception) {
@@ -363,7 +390,7 @@ internal class MessageComposer(
             // If the process dies mid-request, restore a warning, never a queued send.
             editor.persist()
             val id = try {
-                withContext(io) { sender.send(target, draft.text, pending, draft.fileIds) }
+                withContext(io) { sender.send(target, draft.text, pending, draft.fileIds, draft.priority) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -388,7 +415,8 @@ internal class MessageComposer(
     fun schedule(target: MessageTarget, reader: ScheduledReader, at: Long) {
         val editor = editors[target] ?: return
         val draft = editor.state.value
-        if (!draft.canSend || draft.issue == SendIssue.Unconfirmed || draft.text.isSlashCommand() && draft.scheduledAt == null ||
+        if (!draft.canSend || draft.priority != null || draft.issue == SendIssue.Unconfirmed ||
+            draft.text.isSlashCommand() && draft.scheduledAt == null ||
             (draft.scheduledAt != null && draft.scheduledAt != at)) return
         val pending = draft.pendingId ?: UUID.randomUUID().toString().replace("-", "").take(26)
         editor.save?.cancel()

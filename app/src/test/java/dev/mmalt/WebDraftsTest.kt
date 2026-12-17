@@ -46,6 +46,29 @@ class WebDraftsTest {
         JSONObject().put("user_id", self).put("channel_id", target.channelId).put("root_id", target.rootId)
             .put("update_at", revision).put("message", text)
 
+    @Test fun webComparisonNeverOverwritesOrUploadsPriorityDraft() = runTest {
+        val fixture = Fixture(this)
+        val draft = fixture.composer.open(first)
+        runCurrent()
+        fixture.composer.edit(first, "local")
+        fixture.composer.setPriority(first, MessagePriority.Important)
+        fixture.remote += row(first)
+        fixture.sync.refresh()
+        runCurrent()
+        assertEquals(1, fixture.sync.state.value.skipped)
+        assertTrue(fixture.sync.state.value.differences.isEmpty())
+        assertEquals(MessagePriority.Important, draft.value.priority)
+        fixture.composer.setPriority(first, null)
+        fixture.sync.refresh()
+        runCurrent()
+        val changed = fixture.sync.state.value.differences.single()
+        fixture.composer.setPriority(first, MessagePriority.Urgent)
+        fixture.sync.process(listOf(changed to true))
+        runCurrent()
+        assertEquals(WebIssue.Changed, fixture.sync.state.value.issue)
+        assertTrue(fixture.posts.isEmpty())
+    }
+
     private inner class Fixture(test: TestScope) {
         val cache = Cache()
         val dispatcher = StandardTestDispatcher(test.testScheduler)
