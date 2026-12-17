@@ -98,7 +98,7 @@ class SupportOptionsTest {
         val room = ChatChannel("c".repeat(26), ChannelKind.Public, "Chat", 1, teamId = "t".repeat(26))
         val directory = Directory(listOf(room), "u".repeat(26), 1)
         val root = "r".repeat(26)
-        val entry = """{"id":"$root","post":{"id":"$root","channel_id":"${room.id}","user_id":"${directory.selfId}","create_at":1,"message":"Topic"},"unread_replies":1,"last_reply_at":20,"last_viewed_at":10}"""
+        val viewed = java.util.concurrent.atomic.AtomicLong(10L)
         val cache = object : FeatureCache {
             override suspend fun read(key: String): String? = null
             override suspend fun write(key: String, data: String) {}
@@ -109,11 +109,14 @@ class SupportOptionsTest {
             override suspend fun thread(teamId: String, rootId: String, through: Long) {
                 assertEquals(root, rootId)
                 assertEquals(20L, through)
+                viewed.set(through)
             }
         }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val following = java.util.concurrent.atomic.AtomicBoolean(true)
         val reader = ThreadReader(scope, ChatHttp { path, _ ->
+            val cursor = viewed.get()
+            val entry = """{"id":"$root","post":{"id":"$root","channel_id":"${room.id}","user_id":"${directory.selfId}","create_at":1,"message":"Topic"},"unread_replies":${if (cursor < 20) 1 else 0},"last_reply_at":20,"last_viewed_at":$cursor}"""
             when {
                 !path.contains("threads?") -> entry
                 following.get() -> """{"threads":[$entry]}"""
@@ -138,6 +141,7 @@ class SupportOptionsTest {
             compose.onNodeWithTag("thread-follow").assertIsDisplayed()
             compose.onNodeWithTag("thread-mark-read").performClick()
             compose.waitUntil(5000) { reader.state.value.entries.singleOrNull()?.unread == 0 }
+            assertEquals(20L, reader.state.value.entries.single().viewedAt)
             row.performTouchInput { longClick() }
             compose.onNodeWithTag("thread-follow").performClick()
             compose.waitUntil(5000) { !following.get() && reader.follows.value[root] == ThreadFollow(false) }

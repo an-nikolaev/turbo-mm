@@ -58,6 +58,7 @@ internal class ThreadReader(
     private var history: Job? = null
     private var receipt: Job? = null
     private var fullRead: FullThreadRead? = null
+    private var recheckMentionOnLastPage = false
     private var readQueued = false
     private var team: String? = null
     private var sentThrough = 0L
@@ -285,6 +286,7 @@ internal class ThreadReader(
 
     fun close() {
         fullRead = null
+        recheckMentionOnLastPage = false
         readQueued = false
         request?.cancel()
         history?.cancel()
@@ -348,13 +350,19 @@ internal class ThreadReader(
                     if (view.visible && view.rootId == null) refresh()
                     return@launch
                 }
-                val through = maxOf(row.activity, current.viewedAt ?: 0L)
-                if (current.unread > 0 || current.mentions > 0 || through > (current.viewedAt ?: 0L)) {
-                    withContext(io) { sender.thread(row.teamId, root, through) }
+                val through = current.completeReadTime()
+                val confirmed = if (current.unread > 0 || current.mentions > 0 || through > (current.viewedAt ?: 0L)) {
+                    confirmRead(sender, current, through)
+                } else {
+                    // A different client may already have cleared the badge while we were offline.
+                    if (current.mentions != row.mentions || current.unread != row.unread) onTotalsChanged()
+                    current
                 }
-                if (owner != directory.selfId || channel !in allowed) return@launch
-                updateFollowed(root, channel, current.copy(viewedAt = through, unread = 0, mentions = 0))
-                onTotalsChanged()
+                if (owner != directory.selfId || channel !in allowed || follows.value[root]?.enabled == false) return@launch
+                if (view.visible && view.rootId == null && confirmed.stillUnreadAfter(current)) {
+                    view = view.copy(readFailed = true)
+                }
+                updateFollowed(root, channel, confirmed)
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 if (e is ChatHttpException && e.status == 401) expired()
@@ -365,6 +373,13 @@ internal class ThreadReader(
         }
         marking[root] = job
         job.start()
+    }
+
+    private suspend fun confirmRead(sender: ReadReceipts, marker: ThreadEntry, through: Long): ThreadEntry {
+        withContext(io) { sender.thread(marker.teamId, marker.post.id, through) }
+        onTotalsChanged()
+        // A successful timestamp write does not guarantee that the mention count is zero.
+        return withContext(io) { api.membership(marker.teamId, marker.post.channelId, marker.post.id) }
     }
 
     private fun ThreadEntry.cursorForPage(replies: List<ChatPost>): Long? {
@@ -401,34 +416,24 @@ internal class ThreadReader(
                     // PUT assigns the timestamp verbatim. A newer desktop read wins.
                     val latest = withContext(io) { api.membership(origin, channel, rootId) }
                     if (!current() || replies != view.replies || full !== fullRead) return@launch
-                    if (full != null) {
-                        if (!full.matches(latest)) {
-                            view = view.copy(readThrough = null)
-                            updateFollowed(rootId, channel, latest)
-                            if (latest.unread > 0 || latest.mentions > 0) refresh()
-                            return@launch
-                        }
-                        withContext(io) { sender.thread(origin, rootId, full.through) }
-                        sentThrough = full.through
-                        onTotalsChanged()
-                        val confirmed = withContext(io) { api.membership(origin, channel, rootId) }
-                        if (full === fullRead) {
-                            val unresolved = confirmed.activity == latest.activity &&
-                                confirmed.post.replyCount == latest.post.replyCount &&
-                                (confirmed.unread > 0 || confirmed.mentions > 0)
-                            if (unresolved) sentThrough = 0L
+                    val through = candidate() ?: return@launch
+                    val valid = full?.matches(latest) ?: (latest.cursorForPage(replies)?.let { it < through } == true)
+                    if (!valid) {
+                        view = view.copy(readThrough = null)
+                        updateFollowed(rootId, channel, latest)
+                        if (latest.unread > 0 || latest.mentions > 0) refresh()
+                        return@launch
+                    }
+                    if (through == newest && (full != null || latest.mentions > 0)) {
+                        val end = full?.through ?: latest.completeReadTime(newest)
+                        val confirmed = confirmRead(sender, latest, end)
+                        if (full === fullRead && current()) {
+                            val unresolved = confirmed.stillUnreadAfter(latest)
+                            sentThrough = if (unresolved) 0L else end
                             view = view.copy(readThrough = null, readFailed = unresolved)
                         }
                         updateFollowed(rootId, channel, confirmed)
                         if (confirmed.activity > latest.activity || confirmed.post.replyCount > latest.post.replyCount) refresh()
-                        return@launch
-                    }
-                    val through = candidate() ?: return@launch
-                    val cursor = latest.cursorForPage(replies)
-                    if (cursor == null || cursor >= through) {
-                        view = view.copy(readThrough = null)
-                        updateFollowed(rootId, channel, latest)
-                        if (latest.unread > 0) refresh()
                         return@launch
                     }
                     val receiptTime = if (through == newest) latest.activity else through
@@ -581,6 +586,7 @@ internal class ThreadReader(
                 val origin = team
                 if (!paging) {
                     fullRead = null
+                    recheckMentionOnLastPage = false
                     view = view.copy(readThrough = null, readFailed = false)
                 }
                 view = view.copy(issue = null)
@@ -607,8 +613,12 @@ internal class ThreadReader(
                         persist(key, updated)
                     }
                 }
-                val marker = active
                 val focus = view.focusReply
+                // A residual mention cannot be acknowledged from the newest page alone.
+                // Revalidate once, when the user has loaded the complete thread.
+                val marker = if (paging && recheckMentionOnLastPage && !view.hasMore && !manuallyUnread &&
+                    focus == null && origin != null && channel != null && root != null &&
+                    view.issue == null && !refreshQueued) membership(origin, channel, root) else active
                 if (focus != null && channel != null && root != null && !paging) {
                     // The preview from search or bookmarks is not a loaded page. Page using
                     // the actual thread cursor even when that preview is still on screen.
@@ -642,6 +652,7 @@ internal class ThreadReader(
     }
 
     private suspend fun applyMarker(marker: ThreadEntry, root: String, channel: String, key: String) {
+        recheckMentionOnLastPage = view.hasMore && marker.unread == 0 && marker.mentions > 0
         val through = view.replies.lastOrNull()?.createdAt
         val full = pages[key]?.let { marker.fullRead(it, view.replies) }
         if (full != null && through != null && !view.hasMore && !manuallyUnread &&

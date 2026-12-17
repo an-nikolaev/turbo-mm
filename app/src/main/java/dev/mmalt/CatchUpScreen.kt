@@ -12,6 +12,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,19 +84,38 @@ internal fun CatchUpScreen(
                 Text(ui.channelText("Осталось чатов · ${remaining.size}", "Chats left · ${remaining.size}"),
                     Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge,
                     color = colors.onSurfaceVariant)
-                CatchUpCard(card, directory, preview, hidden, Modifier.weight(1f),
-                    onSkip = {
-                        commit()
-                        skipped = skipped + channel.id
-                    },
-                    onRead = {
-                        commit()
-                        pending = card
-                    },
-                    onOpen = {
-                        commit()
-                        onOpen(channel)
-                    })
+                // A lookup belongs to this card, not the whole reader. Leaving it cancels a slow permalink.
+                val thread by checkNotNull(reader.features).threads.state.collectAsStateWithLifecycle()
+                val follow = rememberChatNavigation(reader, state.selected?.id, state.focusPost,
+                    thread, originChannelId = channel.id)
+                val openExternal = rememberExternalLink()
+                val browser = remember(openExternal) {
+                    object : UriHandler {
+                        override fun openUri(uri: String) {
+                            commitLatest()
+                            openExternal(uri)
+                        }
+                    }
+                }
+                CompositionLocalProvider(
+                    LocalChatLink provides { commitLatest(); follow(it) },
+                    LocalUriHandler provides browser,
+                    LocalBotActions provides null,
+                ) {
+                    CatchUpCard(card, directory, preview, hidden, Modifier.weight(1f),
+                        onSkip = {
+                            commit()
+                            skipped = skipped + channel.id
+                        },
+                        onRead = {
+                            commit()
+                            pending = card
+                        },
+                        onOpen = {
+                            commit()
+                            onOpen(channel)
+                        })
+                }
             } else Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 Text(if (skippedCount > 0) ui.channelText("Пропущено · $skippedCount", "Skipped · $skippedCount")
@@ -164,7 +185,16 @@ internal fun CatchUpCard(
                         }
                         Column {
                             Text(author, style = MaterialTheme.typography.titleSmall, color = colors.primary)
-                            Text(post.shortPreview(ui), maxLines = 5, overflow = TextOverflow.Ellipsis)
+                            key(post.id) {
+                                val body = if (post.files.isEmpty()) post else post.copy(otherFiles = 0)
+                                MessageContents(body)
+                                if (post.imageIds.isNotEmpty()) {
+                                    if (LocalMedia.current != null) PostImages(post.imageIds) else Text(ui.image)
+                                } else if (post.files.isEmpty() && !body.hasBotCards && body.messageText(ui).isBlank()) {
+                                    Text(ui.attachment)
+                                }
+                                AttachmentList(post.files)
+                            }
                         }
                     }
                 } else if (!preview.loading) Text(if (preview.denied) ui.channelText("Чат недоступен", "Chat unavailable")

@@ -32,6 +32,7 @@ class ThreadReaderTest {
         override suspend fun remove(key: String) { rows.remove(key) }
     }
     private var expired = false
+    private var totalRefreshes = 0
     private var network: suspend (String) -> String = { throw IOException() }
     private val calls = mutableListOf<String>()
 
@@ -41,7 +42,8 @@ class ThreadReaderTest {
             calls += path
             network(path)
         }
-        return ThreadReader(backgroundScope, http, storage, { expired = true }, StandardTestDispatcher(testScheduler), receipts)
+        return ThreadReader(backgroundScope, http, storage, { expired = true }, StandardTestDispatcher(testScheduler), receipts,
+            onTotalsChanged = { totalRefreshes++ })
             .also { it.updateDirectory(directory) }
     }
 
@@ -134,9 +136,10 @@ class ThreadReaderTest {
 
     @Test fun marksOnlyFreshVisibleFollowedThreadAndPatchesListWithoutMarkingTheChannel() = runTest {
         network = { path ->
+            val status = if (marked.isEmpty()) membership(3, 2) else membership(marked.single().third, 0)
             when {
-                path.contains("threads?") -> JSONObject().put("threads", JSONArray().put(membership(3, 2))).toString()
-                path == "/users/me/teams/$team/threads/$root" -> membership(3, 2).toString()
+                path.contains("threads?") -> JSONObject().put("threads", JSONArray().put(status)).toString()
+                path == "/users/me/teams/$team/threads/$root" -> status.toString()
                 else -> detail(5, 4, 3, 2)
             }
         }
@@ -157,7 +160,7 @@ class ThreadReaderTest {
         reader.read(root)
         reader.read(root)
         runCurrent()
-        assertEquals(listOf(Triple(team, root, 5L)), marked)
+        assertEquals(listOf(Triple(team, root, 6L)), marked)
         assertNull(reader.state.value.readThrough)
         network = { throw IOException() }
         reader.showList(directory)
@@ -165,7 +168,7 @@ class ThreadReaderTest {
         val saved = reader.state.value.entries.single()
         assertEquals(0, saved.unread)
         assertEquals(0, saved.mentions)
-        assertEquals(5L, saved.viewedAt)
+        assertEquals(6L, saved.viewedAt)
     }
 
     @Test fun completeEditedReplyCanAcknowledgeItsExactEditButNotAnUnknownLaterActivity() = runTest {
@@ -173,8 +176,11 @@ class ThreadReaderTest {
         val edited = JSONObject(detail(5))
         edited.getJSONObject("posts").getJSONObject(id(5)).put("edit_at", 9L).put("message", "Thanks!")
         network = { path ->
-            if (path.startsWith("/users/")) membership(6, 1, activity).put("reply_count", 1).toString()
-            else edited.toString()
+            when {
+                path.startsWith("/posts/") -> edited.toString()
+                marked.isEmpty() -> membership(6, 1, activity).put("reply_count", 1).toString()
+                else -> membership(9, 0, activity).put("reply_count", 1).toString()
+            }
         }
         val reader = reader(tracking)
         reader.open(channel, root)
@@ -205,6 +211,147 @@ class ThreadReaderTest {
 
     private fun mentionOnly(viewed: Long, count: Int = 2, latest: Long = 5L) =
         membership(viewed, 0, latest).put("reply_count", count).put("unread_mentions", 1)
+
+    private fun directDirectory(): Directory {
+        val source = directory.channels.single()
+        return directory.copy(channels = listOf(
+            source.copy(teamId = "", kind = ChannelKind.Direct), source.copy(id = id(88)),
+        ))
+    }
+
+    // In a DM every incoming reply counts as a mention, including the exact read millisecond.
+    private fun directStatus(vararg incoming: Long): JSONObject {
+        val viewed = marked.lastOrNull()?.third ?: 5L
+        return membership(viewed, incoming.count { it > viewed }, incoming.max())
+            .put("reply_count", incoming.size).put("unread_mentions", incoming.count { it >= viewed })
+    }
+
+    @Test fun residualDmMentionWithoutEditsClearsOnlyAfterFullExposureAndStaysClearOnRefresh() = runTest {
+        var confirmed = false
+        network = { path ->
+            val status = directStatus(4, 5)
+            when {
+                path.contains("threads?") -> JSONObject().put("threads", JSONArray().put(status)).toString()
+                path.startsWith("/posts/") -> detail(5, 4)
+                else -> {
+                    if (marked.isNotEmpty()) confirmed = true
+                    status.toString()
+                }
+            }
+        }
+        val reader = reader(tracking)
+        reader.showList(directDirectory())
+        runCurrent()
+        val row = reader.state.value.entries.single()
+        assertEquals(0, row.unread)
+        assertEquals(1, row.mentions)
+        reader.open(channel, root)
+        runCurrent()
+        reader.visibleRows(0..0)
+        reader.read(root)
+        runCurrent()
+        assertTrue(marked.isEmpty())
+        reader.visibleRows(0..1)
+        reader.read(root)
+        runCurrent()
+        assertEquals(listOf(Triple(team, root, 6L)), marked)
+        assertTrue(confirmed)
+        assertFalse(reader.state.value.readFailed)
+        reader.showList(directDirectory())
+        runCurrent()
+        assertEquals(0, reader.state.value.entries.single().mentions)
+        assertEquals(6L, reader.state.value.entries.single().viewedAt)
+    }
+
+    @Test fun residualMentionWaitsForCompleteHistoryAndAllVisibleRepliesAfterPaging() = runTest {
+        network = { path ->
+            when {
+                "fromPost=" in path -> detail(4)
+                path.startsWith("/posts/") -> detail(5, more = true)
+                else -> directStatus(4, 5).toString()
+            }
+        }
+        val reader = reader(tracking)
+        reader.open(channel, root)
+        runCurrent()
+        assertNull(reader.state.value.readThrough)
+        reader.loadMore()
+        runCurrent()
+        assertFalse(reader.state.value.hasMore)
+        assertEquals(5L, reader.state.value.readThrough)
+        reader.visibleRows(1..1)
+        reader.read(root)
+        runCurrent()
+        assertTrue(marked.isEmpty())
+        reader.visibleRows(0..0)
+        reader.read(root)
+        runCurrent()
+        assertEquals(listOf(Triple(team, root, 6L)), marked)
+        assertFalse(reader.state.value.readFailed)
+    }
+
+    @Test fun manualReadAfterDesktopClearedMentionRefreshesTotalsWithoutAnotherWrite() = runTest {
+        network = { path ->
+            if (path.contains("threads?")) JSONObject().put("threads", JSONArray().put(directStatus(4, 5))).toString()
+            else membership(8, 0).put("reply_count", 2).toString()
+        }
+        val reader = reader(tracking)
+        reader.showList(directDirectory())
+        runCurrent()
+        reader.markRead(reader.state.value.entries.single())
+        runCurrent()
+        assertTrue(marked.isEmpty())
+        assertEquals(1, totalRefreshes)
+        assertEquals(0, reader.state.value.entries.single().mentions)
+        assertEquals(8L, reader.state.value.entries.single().viewedAt)
+    }
+
+    @Test fun manualDmReadKeepsTheReplyArrivingDuringTheWriteOnlineAndOffline() = runTest {
+        network = { path ->
+            val status = if (marked.isEmpty()) directStatus(4, 5) else directStatus(4, 5, 8)
+            if (path.contains("threads?")) JSONObject().put("threads", JSONArray().put(status)).toString()
+            else status.toString()
+        }
+        val reader = reader(tracking)
+        reader.showList(directDirectory())
+        runCurrent()
+        reader.markRead(reader.state.value.entries.single())
+        runCurrent()
+        assertEquals(listOf(Triple(team, root, 6L)), marked)
+        val row = reader.state.value.entries.single()
+        assertEquals(8L, row.activity)
+        assertEquals(6L, row.viewedAt)
+        assertEquals(3, row.post.replyCount)
+        assertEquals(1, row.unread)
+        assertEquals(1, row.mentions)
+        assertFalse(reader.state.value.readFailed)
+        network = { throw IOException() }
+        reader.showList(directDirectory())
+        runCurrent()
+        assertEquals(row, reader.state.value.entries.single())
+    }
+
+    @Test fun manualDmReadCannotInventAZeroIfConfirmationFails() = runTest {
+        network = { path ->
+            when {
+                path.contains("threads?") -> JSONObject().put("threads", JSONArray().put(directStatus(4, 5))).toString()
+                marked.isEmpty() -> directStatus(4, 5).toString()
+                else -> throw IOException()
+            }
+        }
+        val reader = reader(tracking)
+        reader.showList(directDirectory())
+        runCurrent()
+        reader.markRead(reader.state.value.entries.single())
+        runCurrent()
+        assertEquals(listOf(Triple(team, root, 6L)), marked)
+        assertTrue(reader.state.value.readFailed)
+        assertEquals(1, reader.state.value.entries.single().mentions)
+        network = { throw IOException() }
+        reader.showList(directDirectory())
+        runCurrent()
+        assertEquals(1, reader.state.value.entries.single().mentions)
+    }
 
     @Test fun mentionOnlyAtLastViewedTimeNeedsBothTiedEditedRepliesAndConfirmsTheServerResult() = runTest {
         val status = mentionOnly(5)
@@ -434,8 +581,11 @@ class ThreadReaderTest {
     @Test fun listActionChecksTheCurrentThreadBeforeMarkingAndPatchesTheOfflineList() = runTest {
         var latest = 6L
         network = { path ->
-            if (path.contains("threads?")) JSONObject().put("threads", JSONArray().put(membership(3, 2))).toString()
-            else membership(3, 2, latest).toString()
+            when {
+                path.contains("threads?") -> JSONObject().put("threads", JSONArray().put(membership(3, 2))).toString()
+                marked.isEmpty() -> membership(3, 2, latest).toString()
+                else -> membership(marked.single().third, 0, latest).toString()
+            }
         }
         val reader = reader(tracking)
         reader.showList(directory)
@@ -448,7 +598,7 @@ class ThreadReaderTest {
         reader.markRead(row)
         reader.markRead(row)
         runCurrent()
-        assertEquals(listOf(Triple(team, root, 5L)), marked)
+        assertEquals(listOf(Triple(team, root, 6L)), marked)
         assertEquals(0, reader.state.value.entries.single().unread)
         network = { throw IOException() }
         reader.showList(directory)
@@ -459,14 +609,15 @@ class ThreadReaderTest {
     @Test fun markReadDuringARefreshDoesNotDropANewThread() = runTest {
         val response = CompletableDeferred<Unit>()
         var requests = 0
+        val unread = membership(3, 2).put("unread_mentions", 0)
         network = { path ->
             if (path.contains("threads?")) {
                 val number = ++requests
                 if (number == 2) response.await()
-                val entries = JSONArray().put(if (number < 3) membership(3, 2) else membership(5, 0))
+                val entries = JSONArray().put(if (number < 3) unread else membership(5, 0))
                 if (number >= 2) entries.put(membership(0, 1, 9).put("post", raw(id(9))).put("id", id(9)))
                 JSONObject().put("threads", entries).toString()
-            } else membership(3, 2).toString()
+            } else if (marked.isEmpty()) unread.toString() else membership(5, 0).toString()
         }
         val reader = reader(tracking)
         reader.showList(directory)
@@ -477,6 +628,7 @@ class ThreadReaderTest {
         runCurrent()
         response.complete(Unit)
         runCurrent()
+        assertEquals(listOf(Triple(team, root, 5L)), marked)
         assertEquals(3, requests)
         assertEquals(listOf(id(9), root), reader.state.value.entries.map { it.post.id })
         assertEquals(0, reader.state.value.entries.last().unread)
@@ -486,7 +638,7 @@ class ThreadReaderTest {
         val reader = reader(tracking)
         network = { path ->
             val viewed = marked.lastOrNull()?.third ?: 1L
-            val status = membership(viewed, (5 - viewed).toInt())
+            val status = membership(viewed, (5 - viewed).coerceAtLeast(0).toInt())
             when {
                 path.contains("threads?") -> JSONObject().put("threads", JSONArray().put(status)).toString()
                 path.startsWith("/users/") -> status.toString()
@@ -515,7 +667,7 @@ class ThreadReaderTest {
         reader.visibleRows(0..1)
         reader.read(root)
         runCurrent()
-        assertEquals(listOf(3L, 5L), marked.map { it.third })
+        assertEquals(listOf(3L, 6L), marked.map { it.third })
     }
 
     @Test fun exposureRequiresWholeReplyAndDoesNotSplitTimestampTies() {
@@ -609,7 +761,7 @@ class ThreadReaderTest {
             when {
                 path.startsWith("/users/") -> {
                     assertEquals("/users/me/teams/$team/threads/$root", path)
-                    membership(1, 4).toString()
+                    if (marked.isEmpty()) membership(1, 4).toString() else membership(6, 0).toString()
                 }
                 path.contains("&fromPost=") -> detail(3, 2)
                 else -> detail(5, 4, more = true)
@@ -621,7 +773,7 @@ class ThreadReaderTest {
         reader.visibleRows(0..3)
         reader.read(root)
         runCurrent()
-        assertEquals(listOf(Triple(team, root, 5L)), marked)
+        assertEquals(listOf(Triple(team, root, 6L)), marked)
     }
 
     @Test fun teamlessThreadUsesSelectedWorkspaceUnlessAnOriginIsProvided() = runTest {

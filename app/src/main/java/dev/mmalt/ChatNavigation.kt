@@ -29,7 +29,8 @@ internal fun Directory.destination(link: ChatLink.Channel, from: String?, worksp
 @Composable
 internal fun rememberChatNavigation(
     reader: ChatController, selected: String?, focus: String?, thread: ThreadState,
-): (ChatLink) -> Unit = key(selected, focus, thread.visible, thread.rootId, thread.focusReply) {
+    originChannelId: String? = null,
+): (ChatLink) -> Unit = key(selected, focus, thread.visible, thread.rootId, thread.focusReply, originChannelId) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val ui = LocalStrings.current
@@ -45,7 +46,7 @@ internal fun rememberChatNavigation(
                     val state = reader.state.value
                     when (link) {
                         is ChatLink.Channel -> {
-                            val row = state.directory.destination(link, threads.state.value.channelId ?: selected,
+                            val row = state.directory.destination(link, originChannelId ?: threads.state.value.channelId ?: selected,
                                 reader.features?.workspaces?.state?.value?.selected)
                             if (row == null) hint(ui.noChannel)
                             else {

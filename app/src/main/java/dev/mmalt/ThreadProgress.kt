@@ -1,8 +1,18 @@
 package dev.mmalt
 
-// A bot can replace several cards after the server's reply cursor has advanced.
-// There is no safe partial cursor in that case. Match a complete, current detail
-// snapshot and keep the edit clock separate from the UI's creation-time cursor.
+// Mattermost counts replies with CreateAt > LastViewed, but looks for mentions
+// with CreateAt >= LastViewed. Only cross that boundary at the verified end.
+internal fun ThreadEntry.completeReadTime(newest: Long = activity, lastEdit: Long = 0L): Long {
+    val through = maxOf(viewedAt ?: 0L, activity, lastEdit)
+    return if (mentions > 0 && through == newest && through < Long.MAX_VALUE) through + 1 else through
+}
+
+internal fun ThreadEntry.stillUnreadAfter(previous: ThreadEntry): Boolean =
+    activity == previous.activity && post.replyCount == previous.post.replyCount &&
+        (unread > 0 || mentions > 0)
+
+// A leftover mention or an edit after the reply cursor advanced has no safe
+// partial cursor. Match a complete, current detail snapshot before writing.
 internal data class FullThreadRead(val marker: ThreadEntry, val through: Long) {
     fun matches(latest: ThreadEntry) = latest.activity == marker.activity &&
         latest.post.replyCount == marker.post.replyCount && latest.viewedAt == marker.viewedAt &&
@@ -26,8 +36,9 @@ internal fun ThreadEntry.fullRead(page: ThreadPage, replies: List<ChatPost>): Fu
             if (row.activity == activity) matched = true
         }
     }
-    if (!matched || lastEdit == 0L) return null
-    return FullThreadRead(this, maxOf(viewed, activity, lastEdit))
+    val atBoundary = unread == 0 && mentions > 0 && viewed == newest && activity == newest
+    if (!matched || lastEdit == 0L && !atBoundary) return null
+    return FullThreadRead(this, completeReadTime(newest, lastEdit))
 }
 
 // A single edited reply can have a stale count or an activity timestamp at

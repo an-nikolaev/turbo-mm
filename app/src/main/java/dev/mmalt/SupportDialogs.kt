@@ -60,6 +60,11 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.40.1")
+                Text(ui.channelText("В разборе непрочитанных виден весь текст сообщений. Работают форматирование и ссылки.",
+                    "Catch up now shows full messages with formatting and clickable links."))
+                Text(ui.channelText("Исправлена отметка тредов прочитанными. Упоминание от последнего ответа могло вернуться после обновления.",
+                    "Fixed a mention badge that could reappear after reading the last reply in a thread."))
                 ReleaseHeading("0.40.0")
                 Text(ui.channelText("Разбирайте непрочитанное по чатам. Смахните вправо, чтобы отметить чат прочитанным, или влево, чтобы пропустить. Переставляйте разделы над избранным в «Быстрых переходах».",
                     "Catch up one chat at a time. Swipe right to mark read or left to skip. Rearrange Home shortcuts above Favorites."))
