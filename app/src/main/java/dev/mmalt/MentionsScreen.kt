@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -91,7 +90,7 @@ internal fun MentionsScreen(
                 if (unfiltered) DisposableEffect(reader, list) {
                     onDispose { reader.position = list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }
                 }
-                LazyColumn(Modifier.fillMaxSize().testTag("mentions-list"), state = list) {
+                LatestFirstList("mentions-list", list, hits, { it.post.id }) {
                     if (hits.isEmpty()) item(key = "no-matches") {
                         Text(ui.channelText("Нет совпадений среди загруженных", "No matches in loaded messages"),
                             Modifier.padding(16.dp).testTag("mentions-no-matches"), color = colors.onSurfaceVariant)

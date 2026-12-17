@@ -60,6 +60,8 @@ internal class PostActions(private val reader: ChatController) {
     val tools = PostTools(reader, ::link)
     fun canEdit(post: ChatPost) = reader.editor?.allowed(post, reader.state.value.directory.selfId) == true
     fun edit(post: ChatPost) = reader.editor?.open(post, reader.state.value.directory.selfId)
+    fun hasHistory(post: ChatPost) = post.edited && canEdit(post) && reader.features?.api != null
+    suspend fun history(post: ChatPost) = reader.editHistory(post)
 
     fun link(post: ChatPost): String {
         val team = reader.state.value.directory.channels.firstOrNull { it.id == post.channelId }?.teamSlug
@@ -77,11 +79,14 @@ internal fun ChatPost.copyableText(): String =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MessageActions(
-    actions: PostActions, post: ChatPost, author: String, onThread: (() -> Unit)?, close: () -> Unit,
+    actions: PostActions, post: ChatPost, author: String, onThread: (() -> Unit)?,
+    selection: MessageSelection? = null, close: () -> Unit,
 ) {
     val context = LocalContext.current
     val ui = LocalStrings.current
     val appName = androidx.compose.ui.res.stringResource(R.string.app_name)
+    var fragment by remember(post.id) { mutableStateOf(false) }
+    var history by remember(post.id) { mutableStateOf(false) }
     var choosing by remember(post.id) { mutableStateOf(false) }
     if (choosing) {
         ReactionPicker(post, onDismiss = close)
@@ -91,6 +96,14 @@ internal fun MessageActions(
         context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(appName, text))
         if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, ui.copied, Toast.LENGTH_SHORT).show()
         close()
+    }
+    if (fragment) {
+        MessageFragment(post.copyableText(), ::copy, close)
+        return
+    }
+    if (history && actions.hasHistory(post)) {
+        EditHistoryDialog(actions, post, close)
+        return
     }
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
@@ -119,6 +132,21 @@ internal fun MessageActions(
                 onClick = { copy(actions.link(post)) })
             DropdownMenuItem(text = { Text(ui.markUnread) }, modifier = Modifier.testTag("message-unread"),
                 onClick = { close(); actions.unread(post) })
+            if (selection != null && post.selectableMessage()) DropdownMenuItem(
+                text = { Text(ui.channelText("Выбрать сообщения", "Select messages")) },
+                modifier = Modifier.testTag("message-select"),
+                onClick = { close(); selection.toggle(post, author) },
+            )
+            if (copyable.isNotBlank()) DropdownMenuItem(
+                text = { Text(ui.channelText("Выделить текст", "Select text")) },
+                modifier = Modifier.testTag("message-fragment"),
+                onClick = { fragment = true },
+            )
+            if (actions.hasHistory(post)) DropdownMenuItem(
+                text = { Text(ui.channelText("История правок", "Edit history")) },
+                modifier = Modifier.testTag("message-history"),
+                onClick = { history = true },
+            )
             if (actions.tools.canCompose(post)) {
                 DropdownMenuItem(text = { Text(ui.quote) }, modifier = Modifier.testTag("message-quote"),
                     onClick = { close(); actions.tools.select(post, author, PostTool.Quote) })

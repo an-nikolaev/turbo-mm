@@ -35,6 +35,19 @@ class ChatDatabaseTest {
         cache.savePage(room.id, page, null, time)
     }
 
+    @Test fun fileEditsPreserveTimelineOrderAndDoNotRecreateRemovedPosts() = runBlocking {
+        cache.replaceDirectory(directory)
+        latest("new", "old")
+        val updated = post("old").copy(text = "", imageIds = listOf("p".repeat(26)),
+            files = listOf(Attachment("f".repeat(26), "test.txt")), otherFiles = 1)
+        val local = cache as RoomChatCache
+        local.updateAttachments(updated)
+        assertEquals(listOf(post("new"), updated.copy(edited = true)), local.timeline(room.id).posts)
+        local.clearPost(room.id, "old")
+        local.updateAttachments(updated)
+        assertEquals(listOf(post("new")), local.timeline(room.id).posts)
+    }
+
     @Test fun v10KeepsPostsDraftsAndProgressThenRefreshPersistsMembershipAcrossReopen() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "membership-${UUID.randomUUID()}.db"

@@ -69,6 +69,7 @@ internal class ThemePreferences(private val store: SharedPreferences? = null) {
         store?.getInt("messageScale", 100)?.takeIf { it in fontSizes } ?: 100,
         MessageSpacing.entries.find { it.name == store?.getString("messageSpacing", null) } ?: MessageSpacing.Regular,
         RightSwipe.entries.find { it.name == store?.getString("rightSwipe", null) } ?: RightSwipe.Off,
+        store?.getBoolean("expandLongPostFirst", true) ?: true,
     ))
         private set
 
@@ -78,6 +79,7 @@ internal class ThemePreferences(private val store: SharedPreferences? = null) {
             putInt("messageScale", value.scale)
             putString("messageSpacing", value.spacing.name)
             putString("rightSwipe", value.swipe.name)
+            putBoolean("expandLongPostFirst", value.expandFirst)
         }
     }
 

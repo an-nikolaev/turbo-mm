@@ -95,7 +95,7 @@ internal fun CardGalleryPage(
     }
     Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
         val picture = original ?: media.cachedCard(url, MediaSize.Preview) ?: initial
-        if (picture != null) ZoomablePicture(picture, null)
+        if (picture == null) ViewerPlaceholder() else ZoomablePicture(picture, null)
         if (active && loading) {
             CircularProgressIndicator(Modifier.align(Alignment.BottomCenter).padding(20.dp).size(24.dp),
                 color = Color.White, strokeWidth = 2.dp)

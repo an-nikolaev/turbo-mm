@@ -4,11 +4,15 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -33,6 +37,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -91,38 +97,70 @@ internal fun ThreadFaces(post: ChatPost) {
 @Composable
 internal fun PostImages(ids: List<String>) {
     val media = LocalMedia.current ?: return
+    if (ids.isEmpty()) return
     val gallery = LocalGallery.current
-    val revision by media.revision.collectAsStateWithLifecycle()
-    for (id in ids) key(media, id) {
-        var pages by remember { mutableStateOf<List<String>?>(null) }
-        var preview by remember { mutableStateOf(media.cached(id, MediaSize.Preview)) }
-        var loading by remember { mutableStateOf(preview == null) }
-        LaunchedEffect(revision) {
-            preview = media.load(id, MediaSize.Preview, automatic = true)
-            loading = false
-        }
-        val colors = MaterialTheme.colorScheme
-        val picture = preview
-        Box(
-            Modifier.padding(top = 6.dp).fillMaxWidth().height(172.dp)
-                .clip(RoundedCornerShape(12.dp)).background(colors.onBackground.copy(alpha = .06f))
-                .clickable(onClickLabel = LocalStrings.current.openImage) {
-                    pages = gallery().takeIf { id in it }?.distinct() ?: ids.distinct()
-                }
-                .testTag("media-preview"),
-            contentAlignment = Alignment.Center,
-        ) {
-            when {
-                picture != null -> Image(
-                    picture.asImageBitmap(), LocalStrings.current.imageAttachment, Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Fit,
-                )
-                loading -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                else -> Text(LocalStrings.current.openImage, color = colors.primary)
+    // Keep the viewer alive if its tile is recycled while paging through originals.
+    var opened by remember(media, ids) { mutableStateOf<OpenedImage?>(null) }
+    fun open(id: String, preview: Bitmap?) {
+        opened = OpenedImage(id, gallery().takeIf { id in it }?.distinct() ?: ids, preview)
+    }
+    val frame = Modifier.padding(top = 6.dp)
+    if (ids.size == 1) {
+        val id = ids.first()
+        PhotoTile(id, frame, crop = false) { open(id, it) }
+    } else {
+        LazyRow(frame.fillMaxWidth().testTag("photo-strip"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(ids, key = { it }) { id ->
+                PhotoTile(id, Modifier.widthIn(max = 220.dp).fillParentMaxWidth(.48f).height(152.dp)) { open(id, it) }
             }
         }
-        pages?.let { MediaViewer(media, it, id, picture) { pages = null } }
     }
+    opened?.let { MediaViewer(media, it.pages, it.id, it.preview) { opened = null } }
+}
+
+private data class OpenedImage(val id: String, val pages: List<String>, val preview: Bitmap?)
+
+@Composable
+internal fun PhotoTile(id: String, modifier: Modifier, crop: Boolean = true, onOpen: (Bitmap?) -> Unit) {
+    val media = LocalMedia.current ?: return
+    val revision by media.revision.collectAsStateWithLifecycle()
+    var preview by remember(media, id) { mutableStateOf(media.cached(id, MediaSize.Preview)) }
+    var loading by remember(media, id) { mutableStateOf(preview == null) }
+    LaunchedEffect(media, id, revision) {
+        preview = media.load(id, MediaSize.Preview, automatic = true)
+        loading = false
+    }
+    val picture = preview
+    val tile = when {
+        crop -> modifier
+        picture == null -> modifier.size(172.dp)
+        else -> modifier.heightIn(max = 172.dp).aspectRatio(picture.width.toFloat() / picture.height)
+    }
+    Box(tile.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = LocalStrings.current.openImage) {
+        onOpen(picture)
+    }.testTag("media-preview"), contentAlignment = Alignment.Center) {
+        when {
+            picture != null -> Image(
+                picture.asImageBitmap(), LocalStrings.current.imageAttachment, Modifier.fillMaxSize(),
+                contentScale = if (crop) ContentScale.Crop else ContentScale.Fit,
+            )
+            loading -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            else -> Text(LocalStrings.current.openImage, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+private class ViewerGestures(val toggle: () -> Unit, val dismiss: () -> Unit)
+private val LocalViewerGestures = staticCompositionLocalOf<ViewerGestures?> { null }
+
+// A page without even a thumbnail still needs a way to restore the toolbar.
+@Composable
+internal fun ViewerPlaceholder() {
+    val viewer = LocalViewerGestures.current ?: return
+    Box(Modifier.fillMaxSize().clickable(
+        onClickLabel = LocalStrings.current.mediaLabel("Toggle controls", "Показать или скрыть кнопки"),
+        onClick = viewer.toggle,
+    ))
 }
 
 @Composable
@@ -137,6 +175,9 @@ internal fun MediaViewer(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         val pager = rememberPagerState(initialPage = ids.indexOf(initial)) { ids.size }
+        var controls by remember { mutableStateOf(true) }
+        val close by rememberUpdatedState(dismiss)
+        val gestures = remember { ViewerGestures({ controls = !controls }, { close() }) }
         Box(
             Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().testTag("media-viewer"),
             contentAlignment = Alignment.Center,
@@ -146,9 +187,12 @@ internal fun MediaViewer(
                 val id = ids[index]
                 val selected = index == pager.settledPage
                 val first = if (id == initial) preview else null
-                if (cardUrls) CardGalleryPage(media, id, first, selected, openExternal)
-                else GalleryPage(media, id, first, selected, neighbor = kotlin.math.abs(index - pager.settledPage) == 1)
+                CompositionLocalProvider(LocalViewerGestures provides gestures) {
+                    if (cardUrls) CardGalleryPage(media, id, first, selected, openExternal)
+                    else GalleryPage(media, id, first, selected, neighbor = kotlin.math.abs(index - pager.settledPage) == 1)
+                }
             }
+            if (!controls) return@Box
             if (ids.size > 1) Text("${pager.currentPage + 1} / ${ids.size}", color = Color.White,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp)
                     .background(Color.Black.copy(alpha = .65f), RoundedCornerShape(16.dp)).padding(horizontal = 8.dp, vertical = 4.dp))
@@ -195,7 +239,8 @@ private fun GalleryPage(media: ChatMedia, id: String, initial: Bitmap?, active: 
         if (original != null) animation = media.animation(id)
     }
     Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
-        (original ?: media.cached(id, MediaSize.Original) ?: preview)?.let { ZoomablePicture(it, animation) }
+        val picture = original ?: media.cached(id, MediaSize.Original) ?: preview
+        if (picture == null) ViewerPlaceholder() else ZoomablePicture(picture, animation)
         if (active && loading) CircularProgressIndicator(
             Modifier.align(Alignment.BottomCenter).padding(20.dp).size(24.dp),
             color = Color.White, strokeWidth = 2.dp,
@@ -214,21 +259,51 @@ internal fun ZoomablePicture(bitmap: Bitmap, animation: GifImage?) {
     var translation by remember { mutableStateOf(Offset.Zero) }
     var size by remember { mutableStateOf(IntSize.Zero) }
     var pivot by remember { mutableStateOf(Offset.Zero) }
-    val gestures = rememberTransformableState { zoom, pan, _ ->
+    val viewer = LocalViewerGestures.current
+    fun transform(zoom: Float, pan: Offset, center: Offset) {
         val next = (scale * zoom).coerceIn(1f, 6f)
-        val target = pivot + (translation - pivot) * (next / scale) + pan
+        val target = center + (translation - center) * (next / scale) + pan
         val fit = minOf(size.width.toFloat() / bitmap.width, size.height.toFloat() / bitmap.height)
         val dx = ((bitmap.width * fit * next - size.width) / 2f).coerceAtLeast(0f)
         val dy = ((bitmap.height * fit * next - size.height) / 2f).coerceAtLeast(0f)
         translation = Offset(target.x.coerceIn(-dx, dx), target.y.coerceIn(-dy, dy))
         scale = next
     }
+    val gestures = rememberTransformableState { zoom, pan, _ -> transform(zoom, pan, pivot) }
+    val toggleLabel = LocalStrings.current.mediaLabel("Toggle controls", "Показать или скрыть кнопки")
     val modifier = Modifier.fillMaxSize().onSizeChanged { size = it }
-        .pointerInput(Unit) {
-            detectTapGestures(onDoubleTap = {
-                scale = if (scale == 1f) 2.5f else 1f
-                translation = Offset.Zero
-            })
+        .semantics { if (viewer != null) onClick(toggleLabel) { viewer.toggle(); true } }
+        .pointerInput(viewer, bitmap.width, bitmap.height) {
+            detectTapGestures(onDoubleTap = { point ->
+                if (scale == 1f) transform(2.5f, Offset.Zero, point - Offset(size.width / 2f, size.height / 2f))
+                else { scale = 1f; translation = Offset.Zero }
+            }, onTap = { viewer?.toggle() })
+        }
+        .pointerInput(viewer) {
+            // A pinch, a pan at non-unit scale and a horizontal page turn must never dismiss.
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                if (scale > 1f || viewer == null) return@awaitEachGesture
+                var dragging = false
+                while (true) {
+                    val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                    if (change.id != down.id || change.isConsumed || scale > 1f) break
+                    val delta = change.position - down.position
+                    if (!dragging) {
+                        if (kotlin.math.abs(delta.x) > viewConfiguration.touchSlop || delta.y < -viewConfiguration.touchSlop) break
+                        if (delta.y <= viewConfiguration.touchSlop) {
+                            if (!change.pressed) break
+                            continue
+                        }
+                        dragging = true
+                    }
+                    change.consume()
+                    if (!change.pressed) {
+                        if (delta.y > 88.dp.toPx() && delta.y > kotlin.math.abs(delta.x)) viewer.dismiss()
+                        break
+                    }
+                }
+            }
         }
         .pointerInput(Unit) {
             awaitPointerEventScope {

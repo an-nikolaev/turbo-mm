@@ -49,7 +49,7 @@ internal class PhoneChats(
         val chats = ChatApi(http)
         return ChatController(
             scope, chats, cache, expire,
-            events = liveEvents(server.client, token, typing),
+            events = liveEvents(server.client, token, typing).onRoutes(networkRoutes(context)),
             receipts = receipts,
             createFeatures = { session ->
                 val workspaces = WorkspaceReader(session, http, cache, expire)

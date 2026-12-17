@@ -82,6 +82,11 @@ internal class ChatMedia(
     private val animated = LruCache<String, Boolean>(1024)
     val emojiAnimations = Semaphore(8)
     private fun cache(size: MediaSize) = if (size == MediaSize.Original) gallery else memory
+    fun trimMemory() {
+        gallery.trimToSize(6 * MIB)
+        memory.trimToSize(8 * MIB)
+    }
+
     private fun evictImages() {
         gallery.evictAll()
         memory.evictAll()

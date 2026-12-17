@@ -20,7 +20,7 @@ import androidx.compose.ui.window.DialogProperties
 
 internal val UiStrings.settingsTitle get() = channelText("Настройки", "Settings")
 
-private enum class Setting { Theme, Language, Messages, Media, Schedule, SignOut }
+private enum class Setting { Theme, Language, Messages, Media, Schedule, WhatsNew, Diagnostics, SignOut }
 
 @Composable
 internal fun SettingsPage(onSignOut: () -> Unit, dismiss: () -> Unit) {
@@ -90,7 +90,10 @@ internal fun SettingsPage(onSignOut: () -> Unit, dismiss: () -> Unit) {
                         GroupTitle(ui.channelText("Уведомления", "Notifications"))
                         BackgroundSettings()
                         HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                        Option(ui.whatsNewTitle, "whats-new", BuildConfig.VERSION_NAME) { selected = Setting.WhatsNew }
                         ReleaseUpdates()
+                        LocalUpdates.current?.let { AutomaticUpdateOption(it) }
+                        Option(ui.diagnosticsTitle, "diagnostics") { selected = Setting.Diagnostics }
                         Option(ui.feedback, "feedback") { open(feedback) }
                         Option(ui.signOutDevice, "sign-out", destructive = true) { selected = Setting.SignOut }
                     }
@@ -102,6 +105,8 @@ internal fun SettingsPage(onSignOut: () -> Unit, dismiss: () -> Unit) {
                 Setting.Language -> LanguageDialog(close)
                 Setting.Media -> MediaSettingsDialog(close)
                 Setting.Schedule -> ScheduleSettings(close)
+                Setting.WhatsNew -> WhatsNewDialog(close)
+                Setting.Diagnostics -> DiagnosticDialog(close)
                 Setting.SignOut -> AlertDialog(
                     onDismissRequest = close, title = { Text(ui.confirmSignOut) }, text = { Text(ui.signOutExplanation) },
                     confirmButton = {

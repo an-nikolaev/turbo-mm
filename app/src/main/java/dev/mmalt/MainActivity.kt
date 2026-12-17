@@ -74,13 +74,20 @@ class MainActivity : ComponentActivity() {
                     }
                     val state by reader.state.collectAsStateWithLifecycle()
                     CompositionLocalProvider(LocalSharedContent provides shares, LocalNoticeTap provides notice) {
-                        ReaderScreen(reader, state) { shares.clearPending(); login.signOut() }
+                        AppSupport(reader) {
+                            ReaderScreen(reader, state) { shares.clearPending(); login.signOut() }
+                        }
                     }
                 } else {
                     LoginScreen(phase, ::openBrowser, login::retry, login::signOut, login::cancel, login.address)
                 }
             }
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) login.reader?.trimMemory()
     }
 
     private fun openBrowser(address: String) {

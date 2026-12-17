@@ -225,6 +225,8 @@ internal class MessageComposer(
     suspend fun appendText(target: MessageTarget, text: String): Boolean {
         val current = open(target).first { !it.loading }
         if (current.locked || current.storageError || current.pendingId != null || text.isBlank()) return false
+        // A quote appended to a slash command would become arguments to an integration.
+        if (current.text.isSlashCommand()) return false
         val next = if (current.text.isEmpty()) text else current.text + "\n\n" + text
         edit(target, next)
         flush(target)

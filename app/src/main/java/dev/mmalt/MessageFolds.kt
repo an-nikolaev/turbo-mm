@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -26,12 +27,21 @@ import androidx.compose.ui.unit.dp
 
 /** One per list. Measurement and the exposure tracker both run on the UI thread. */
 internal class MessageFolds(private val list: LazyListState) {
+    val selection = MessageSelection()
+    private val expanders = mutableMapOf<String, () -> Boolean>()
     private val collapsed = mutableSetOf<String>()
     private var paddedFor: String? = null
     var extraTopPx by mutableIntStateOf(0)
         private set
 
     fun isCollapsed(id: String) = id in collapsed
+
+    fun expand(id: String) = expanders[id]?.invoke() == true
+
+    fun register(id: String, expand: () -> Boolean): () -> Unit {
+        expanders[id] = expand
+        return { expanders.remove(id, expand) }
+    }
 
     fun measured(id: String, clipped: Boolean) {
         if (clipped) collapsed += id else collapsed -= id
@@ -72,6 +82,16 @@ internal fun CollapsibleMessage(post: ChatPost, folds: MessageFolds) {
     var expanded by rememberSaveable(post.id) { mutableStateOf(false) }
     val ui = LocalStrings.current
     val measured = remember(post.id) { MessageMeasure() }
+    DisposableEffect(folds, post.id) {
+        val unregister = folds.register(post.id) {
+            if (expanded || measured.hidden <= 0) false else {
+                folds.anchor(post.id, measured.hidden)
+                expanded = true
+                true
+            }
+        }
+        onDispose { unregister() }
+    }
     val lineHeight = MaterialTheme.typography.bodyLarge.lineHeight
     val label = if (expanded) ui.collapse else ui.showMore
     // Clip a single measured Markdown document. Cutting the source string breaks code

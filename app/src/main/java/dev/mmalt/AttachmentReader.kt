@@ -42,6 +42,7 @@ internal data class PendingUpload(
     val progress: TransferProgress = TransferProgress(),
     val issue: TransferIssue? = null,
     val confirmed: Attachment? = null,
+    val editId: String? = null,
 )
 
 internal class AttachmentReader(
@@ -91,22 +92,47 @@ internal class AttachmentReader(
 
     fun add(target: MessageTarget, selected: List<Uri>, composer: MessageComposer): Boolean {
         val draft = composer.open(target).value
-        if (draft.locked || !scope.isActive) return false
+        if (draft.locked) return false
+        return enqueue(target, selected, draft.files.size, null) { upload(it, composer) }
+    }
+
+    fun addToEdit(id: String, selected: List<Uri>, editor: PostEditor): Boolean {
+        val edit = editor.state.value?.takeIf { it.post.id == id && it.canAttach } ?: return false
+        val target = MessageTarget(edit.post.channelId, edit.post.rootId)
+        return enqueue(target, selected, edit.files.size, id) { uploadEdit(it, editor) }
+    }
+
+    private fun enqueue(target: MessageTarget, selected: List<Uri>, count: Int, editId: String?, start: (Long) -> Unit): Boolean {
+        if (!scope.isActive) return false
+        val pending = uploads.value.filter { it.target == target && it.editId == editId }
         val uris = selected.distinct().filterNot { uri ->
-            uploads.value.any { it.target == target && it.uri == uri }
+            pending.any { it.uri == uri }
         }
         if (uris.any { it.scheme != ContentResolver.SCHEME_CONTENT } ||
-            draft.files.size + uploads.value.count { it.target == target } + uris.size > MAX_ATTACHMENTS) return false
+            count + pending.size + uris.size > MAX_ATTACHMENTS) return false
         for (uri in uris) {
-            val item = PendingUpload(++lastKey, target, uri)
+            val item = PendingUpload(++lastKey, target, uri, editId = editId)
             uploads.update { it + item }
-            upload(item.key, composer)
+            start(item.key)
         }
         return true
     }
 
     fun upload(key: Long, composer: MessageComposer) {
+        val item = uploads.value.firstOrNull { it.key == key && it.editId == null } ?: return
+        transfer(item) { file ->
+            composer.attach(item.target, file) || file.id in composer.open(item.target).value.fileIds
+        }
+    }
+
+    fun uploadEdit(key: Long, editor: PostEditor) {
         val item = uploads.value.firstOrNull { it.key == key } ?: return
+        val id = item.editId ?: return
+        transfer(item) { file -> editor.attach(id, file) }
+    }
+
+    private fun transfer(item: PendingUpload, attach: suspend (Attachment) -> Boolean) {
+        val key = item.key
         if (jobs[key]?.isActive == true) return
         change(key) { it.copy(issue = null, progress = TransferProgress()) }
         jobs[key] = scope.launch(start = CoroutineStart.LAZY) {
@@ -116,9 +142,7 @@ internal class AttachmentReader(
                     // Retry only the draft update when the server already acknowledged the upload.
                     val result = item.confirmed ?: send(item).also { file -> change(key) { it.copy(confirmed = file) } }
                     currentCoroutineContext().ensureActive()
-                    if (!composer.attach(item.target, result) && result.id !in composer.open(item.target).value.fileIds) {
-                        throw IOException("Draft unavailable")
-                    }
+                    if (!attach(result)) throw IOException("Draft unavailable")
                     uploads.update { rows -> rows.filterNot { it.key == key } }
                 }
             } catch (error: Exception) {

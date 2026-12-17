@@ -3,6 +3,7 @@ package dev.mmalt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -70,6 +71,7 @@ internal class ThreadReader(
     private val pages = mutableMapOf<String, ThreadPage>()
     private val rejectedDetails = mutableSetOf<String>()
     private val pageWrites = Mutex()
+    private val marking = mutableMapOf<String, Job>()
     private val followChanges = MutableStateFlow<Map<String, ThreadFollow>>(emptyMap())
     val follows = followChanges.asStateFlow()
 
@@ -79,7 +81,9 @@ internal class ThreadReader(
 
     private fun followTeam(post: ChatPost): String? {
         val channel = directory.channels.firstOrNull { it.id == post.channelId } ?: return null
-        return teamFor(channel, team.takeIf { view.channelId == post.channelId })
+        val origin = team.takeIf { view.channelId == post.channelId }
+            ?: view.entries.firstOrNull { it.post.id == post.id && it.post.channelId == post.channelId }?.teamId
+        return teamFor(channel, origin)
     }
 
     fun canFollow(post: ChatPost) = following != null && !post.deleted && !post.system &&
@@ -153,13 +157,14 @@ internal class ThreadReader(
         if (canFollow(post) && root !in follows.value) membership(origin, post.channelId, root)
     }
 
-    fun updateText(channelId: String, postId: String, text: String, rootId: String = "", removed: Boolean = false) {
+    fun updateText(channelId: String, postId: String, text: String, rootId: String = "", removed: Boolean = false,
+                   attachments: ChatPost? = null) {
         if (channelId !in allowed) return
         val root = rootId.ifEmpty { view.replies.firstOrNull { it.id == postId }?.rootId ?: postId }
         fun ChatPost.updated() = when {
             id != postId || this.channelId != channelId || deleted -> this
             removed -> ChatPost(id, channelId, userId, "", createdAt, deleted = true, rootId = this.rootId, reply = reply)
-            else -> copy(text = text, edited = true, linkPreview = null)
+            else -> applyEdit(text, attachments)
         }
         fun ThreadPage.updated() = copy(rows = rows.map { it.copy(post = it.post.updated()) })
         view = view.copy(root = view.root?.updated(), replies = view.replies.map { it.updated() },
@@ -293,6 +298,7 @@ internal class ThreadReader(
         manuallyUnread = true
         try {
             receipt?.join()
+            marking[post.rootId]?.join()
             withContext(io) { api.thread(post, origin) }
             onTotalsChanged()
         } catch (error: Exception) {
@@ -306,6 +312,48 @@ internal class ThreadReader(
             view = view.copy(firstUnreadId = post.id, readThrough = null)
         }
         if (view.visible) refresh()
+    }
+
+    fun markRead(row: ThreadEntry) {
+        val sender = receipts ?: return
+        val root = row.post.id
+        val channel = row.post.channelId
+        if (!view.visible || view.rootId != null || row.teamId !in teams || channel !in allowed ||
+            view.entries.none { it == row } || row.activity <= 0 || root in marking) return
+        val owner = directory.selfId
+        view = view.copy(readFailed = false)
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val current = withContext(io) { api.membership(row.teamId, channel, root) }
+                if (owner != directory.selfId || channel !in allowed || follows.value[root]?.enabled == false) return@launch
+                // A reply may have arrived while the menu was open. Do not clear it.
+                if (current.activity != row.activity || current.post.replyCount != row.post.replyCount) {
+                    if (view.visible && view.rootId == null) refresh()
+                    return@launch
+                }
+                val through = maxOf(row.activity, current.viewedAt ?: 0L)
+                if (current.unread > 0 || current.mentions > 0 || through > (current.viewedAt ?: 0L)) {
+                    withContext(io) { sender.thread(row.teamId, root, through) }
+                }
+                if (owner != directory.selfId || channel !in allowed) return@launch
+                updateFollowed(root, channel, current.copy(viewedAt = through, unread = 0, mentions = 0))
+                onTotalsChanged()
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (e is ChatHttpException && e.status == 401) expired()
+                else if (view.visible && view.rootId == null) view = view.copy(readFailed = true)
+            } finally {
+                marking.remove(root)
+            }
+        }
+        marking[root] = job
+        job.start()
+    }
+
+    private fun ThreadEntry.cursorForPage(replies: List<ChatPost>): Long? {
+        val newest = pages.values.singleOrNull()?.rows?.getOrNull(1)
+        val edit = newest?.takeIf { it.post.id == replies.lastOrNull()?.id }?.activity
+        return readCursor(replies, !view.hasMore, edit)
     }
 
     fun read(rootId: String) {
@@ -330,17 +378,17 @@ internal class ThreadReader(
                     val latest = withContext(io) { api.membership(origin, channel, rootId) }
                     if (!current() || replies != view.replies) return@launch
                     val through = candidate() ?: return@launch
-                    val cursor = latest.viewedAt
-                    if (!latest.canReadThrough(newest) || cursor == null || cursor >= through ||
-                        replies.count { it.createdAt > cursor } != latest.unread) {
+                    val cursor = latest.cursorForPage(replies)
+                    if (cursor == null || cursor >= through) {
                         view = view.copy(readThrough = null)
                         updateFollowed(rootId, channel, latest)
                         if (latest.unread > 0) refresh()
                         return@launch
                     }
-                    withContext(io) { sender.thread(origin, rootId, through) }
+                    val receiptTime = if (through == newest) latest.activity else through
+                    withContext(io) { sender.thread(origin, rootId, receiptTime) }
                     onTotalsChanged()
-                    sentThrough = through
+                    sentThrough = receiptTime
                     val remaining = replies.count { it.createdAt > through }
                     if (remaining == 0 && view.readThrough == newest) {
                         view = view.copy(readThrough = null, readFailed = false)
@@ -353,7 +401,7 @@ internal class ThreadReader(
                         null
                     }
                     val status = fresh?.takeIf { (it.viewedAt ?: 0L) >= through } ?: latest.copy(
-                        viewedAt = through, unread = remaining, mentions = minOf(remaining, latest.mentions),
+                        viewedAt = receiptTime, unread = remaining, mentions = minOf(remaining, latest.mentions),
                     )
                     updateFollowed(rootId, channel, status)
                 }
@@ -370,9 +418,6 @@ internal class ThreadReader(
             }
         }
     }
-
-    private fun ThreadEntry.canReadThrough(through: Long): Boolean =
-        viewedAt != null && through > viewedAt && activity == through && unread > 0
 
     private suspend fun membership(teamId: String, channel: String, root: String): ThreadEntry? {
         val initial = follows.value[root]
@@ -394,6 +439,25 @@ internal class ThreadReader(
         val origin = directory.channels.firstOrNull { it.id == channel }?.teamId
         val keys = if (origin.isNullOrEmpty()) teams else setOf(origin)
         val visible = allowed
+        fun ThreadPage.updatedRows() = rows.mapNotNull { entry ->
+            if (entry.post.id != root || (channel != null && entry.post.channelId != channel)) entry
+            else if (status != null && entry.activity > status.activity) entry
+            else status?.copy(post = entry.post, teamId = entry.teamId)
+        }
+        if (view.visible && view.rootId == null) {
+            var changed = false
+            for ((key, page) in pages.toMap()) {
+                val rows = page.updatedRows()
+                if (rows != page.rows) {
+                    pages[key] = page.copy(rows = rows)
+                    changed = true
+                }
+            }
+            if (changed) {
+                rebuildList()
+                if (view.refreshing) refreshQueued = true
+            }
+        }
         pageWrites.withLock {
             bestEffort {
                 withContext(io) {
@@ -401,11 +465,7 @@ internal class ThreadReader(
                     for (id in keys) {
                         val key = "thread:list:$id"
                         val saved = cache.read(key)?.let { parseCachedThread(it, visible, null) } ?: continue
-                        val rows = saved.rows.mapNotNull { entry ->
-                            if (entry.post.id != root || (channel != null && entry.post.channelId != channel)) entry
-                            else if (status != null && entry.activity > status.activity) entry
-                            else status?.copy(post = entry.post, teamId = id)
-                        }
+                        val rows = saved.updatedRows()
                         if (rows != saved.rows) cache.write(key, saved.copy(rows = rows).serialize())
                     }
                 }
@@ -527,17 +587,21 @@ internal class ThreadReader(
 
     private suspend fun applyMarker(marker: ThreadEntry, root: String, channel: String, key: String) {
         val through = view.replies.lastOrNull()?.createdAt
-        if (through != null && through > sentThrough && marker.canReadThrough(through)) {
+        if (through != null && marker.activity > sentThrough && marker.viewedAt != null && marker.activity > marker.viewedAt) {
             // A busy thread can have an unread boundary outside the initial page.
             while (view.hasMore && view.replies.size < marker.unread && view.issue == null && !refreshQueued) {
                 val count = view.replies.size
                 fetchPage(key, channel, root, more = true, batch = 200)
                 if (view.replies.size <= count) break
             }
-            val unread = view.replies.filter { it.createdAt > marker.viewedAt!! }
-            if (view.issue == null && unread.size == marker.unread && !refreshQueued) {
-                sentThrough = maxOf(sentThrough, marker.viewedAt!!)
-                view = view.copy(firstUnreadId = view.firstUnreadId ?: unread.first().id, readThrough = through)
+            val cursor = marker.cursorForPage(view.replies)
+            if (view.issue == null && cursor != null && !refreshQueued) {
+                if (through <= sentThrough && marker.activity > through) {
+                    seen.remove(view.replies.last().id)
+                    sentThrough = cursor
+                } else sentThrough = maxOf(sentThrough, cursor)
+                val first = view.replies.first { it.createdAt > cursor }
+                view = view.copy(firstUnreadId = view.firstUnreadId ?: first.id, readThrough = through)
             }
         }
         if (view.issue == null && (marker.activity > sentThrough || marker.unread == 0)) {

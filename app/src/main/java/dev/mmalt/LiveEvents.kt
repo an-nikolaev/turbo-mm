@@ -30,6 +30,7 @@ internal data class UnreadEvent(
 internal sealed interface LiveEvent {
     data object Ready : LiveEvent
     data object Offline : LiveEvent
+    data class Route(val available: Boolean) : LiveEvent
     data object Expired : LiveEvent
     data class OpenDialog(val form: BotForm) : LiveEvent
     data class Ephemeral(val target: MessageTarget, val recipient: String?, val text: String) : LiveEvent

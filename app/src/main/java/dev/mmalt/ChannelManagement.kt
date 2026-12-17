@@ -1,6 +1,7 @@
 package dev.mmalt
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -49,6 +50,8 @@ internal class ChannelManager(
     var panel by mutableStateOf<ChannelPanel?>(null)
         private set
     var busy by mutableStateOf(false)
+        private set
+    var membershipRevision by mutableIntStateOf(0)
         private set
     var leaving by mutableStateOf<ChatChannel?>(null)
         private set
@@ -181,6 +184,37 @@ internal class ChannelManager(
         submit { user ->
             withContext(io) { remote.mute(id, user, muted) }
             if (directory.channels.any { it.id == id }) sidebar.confirmedMute(user, id, muted)
+        }
+    }
+
+    fun saveNotifications(before: ChannelNotifications, levels: Map<ChannelNotifyField, String>, done: () -> Unit) {
+        val current = panel as? ChannelPanel.Info ?: return
+        if (current.id != before.channel || before.user != directory.selfId ||
+            directory.channels.none { it.id == before.channel } || before.levels == levels) return
+        submit { user ->
+            val saved = withContext(io) { remote.saveNotifications(before, levels) }
+            if (user == directory.selfId && directory.channels.any { it.id == saved.channel }) {
+                sidebar.confirmedMute(user, saved.channel, saved.muted)
+                if (panel === current) done()
+            }
+        }
+    }
+
+    fun changeMember(channel: ChatChannel, person: ChannelPerson, add: Boolean, done: () -> Unit) {
+        val current = panel as? ChannelPanel.Info ?: return
+        if (current.id != channel.id || person.id == directory.selfId || !channel.hasDescription ||
+            !add && !channel.canLeave || directory.channels.none {
+                it.id == channel.id && it.kind == channel.kind && it.teamId == channel.teamId &&
+                    it.title == channel.title && it.slug == channel.slug
+            }) return
+        submit { user ->
+            withContext(io) { remote.changeMember(channel, user, person.id, add) }
+            // The user may have switched tabs, or closed and reopened the same channel,
+            // before the server acknowledged the write. Refresh any active copy of its list.
+            if (user == directory.selfId && (panel as? ChannelPanel.Info)?.id == channel.id) {
+                membershipRevision++
+                if (panel === current) done()
+            }
         }
     }
 

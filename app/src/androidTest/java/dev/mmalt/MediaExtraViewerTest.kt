@@ -82,6 +82,36 @@ class MediaExtraViewerTest {
         compose.onNodeWithTag("media-viewer").assertDoesNotExist()
     }
 
+    @Test fun carouselOpensSelectedImageAndViewerDistinguishesTapZoomAndDismiss() {
+        compose.setContent {
+            CompositionLocalProvider(LocalMedia provides media, LocalStrings provides UiStrings.English) {
+                Column(Modifier.safeDrawingPadding()) { PostImages(listOf(photo, next, "z".repeat(26))) }
+            }
+        }
+        compose.waitUntil(5000) { media.cached(next, MediaSize.Preview) != null }
+        val previews = compose.onAllNodesWithTag("media-preview")
+        val first = previews[0].getUnclippedBoundsInRoot()
+        val second = previews[1].getUnclippedBoundsInRoot()
+        assertEquals(first.top, second.top)
+        assertTrue(second.left > first.right)
+        previews[1].performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("playing-gif").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("2 / 3").assertIsDisplayed()
+        assertNotNull(media.cached(next, MediaSize.Original))
+        val gallery = compose.onNodeWithTag("gallery")
+        gallery.performTouchInput { click() }
+        compose.waitUntil(3000) { compose.onAllNodesWithText("Close").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("2 / 3").assertDoesNotExist()
+        gallery.performTouchInput { click() }
+        compose.waitUntil(3000) { compose.onAllNodesWithText("Close").fetchSemanticsNodes().isNotEmpty() }
+        gallery.performTouchInput { doubleClick() }
+        gallery.performTouchInput { swipeDown() }
+        gallery.assertIsDisplayed()
+        gallery.performTouchInput { doubleClick() }
+        gallery.performTouchInput { swipeDown() }
+        gallery.assertDoesNotExist()
+    }
+
     @Test fun manualModeDoesNotPrefetchAdjacentPages() {
         runBlocking { media.configure(MediaPolicy(preload = Preload.Manual)) }
         compose.setContent {

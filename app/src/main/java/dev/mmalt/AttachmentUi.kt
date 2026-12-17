@@ -55,16 +55,23 @@ private fun UiStrings.issueLabel(issue: TransferIssue) = when (issue) {
 internal fun uploadsPending(target: MessageTarget): Boolean {
     val reader = LocalAttachments.current ?: return false
     val pending by reader.pending.collectAsStateWithLifecycle()
-    return pending.any { it.target == target }
+    return pending.any { it.target == target && it.editId == null }
 }
 
 @Composable
 internal fun AttachmentButton(target: MessageTarget, draft: MessageDraft, composer: MessageComposer) {
     val reader = LocalAttachments.current ?: return
+    key(target) {
+        UploadPicker(!draft.locked && draft.files.size < MAX_ATTACHMENTS) { reader.add(target, it, composer) }
+    }
+}
+
+@Composable
+internal fun UploadPicker(enabled: Boolean, add: (List<android.net.Uri>) -> Boolean) {
     val context = LocalContext.current
     val ui = LocalStrings.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty() && !reader.add(target, uris, composer)) {
+        if (uris.isNotEmpty() && !add(uris)) {
             val message = ui.fileLabel("Could not attach files. Up to 10 per message.", "Не удалось добавить файлы. Не более 10 на сообщение.")
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
@@ -76,10 +83,10 @@ internal fun AttachmentButton(target: MessageTarget, draft: MessageDraft, compos
             Toast.makeText(context, ui.fileLabel("File picker unavailable", "Выбор файла недоступен"), Toast.LENGTH_SHORT).show()
         }
     }
-    var menu by remember(target) { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
     Box {
         IconButton(
-            enabled = !draft.locked && draft.files.size < MAX_ATTACHMENTS,
+            enabled = enabled,
             colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
             modifier = Modifier.testTag("attach").semantics { contentDescription = ui.fileLabel("Attach files", "Прикрепить файлы") },
             onClick = { if (context.clipHasImage()) menu = true else pickFiles() },
@@ -87,7 +94,7 @@ internal fun AttachmentButton(target: MessageTarget, draft: MessageDraft, compos
         if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(ui.mediaLabel("Paste image", "Вставить изображение")) },
                 modifier = Modifier.testTag("paste-image"),
-                onClick = { menu = false; context.pasteImage(target, reader, composer, ui) })
+                onClick = { menu = false; context.pasteImage(ui, add) })
             DropdownMenuItem(text = { Text(ui.fileLabel("Attach files", "Прикрепить файлы")) },
                 onClick = { menu = false; pickFiles() })
         }
@@ -123,17 +130,25 @@ private fun ProgressBar(value: TransferProgress) {
 internal fun AttachmentStrip(target: MessageTarget, draft: MessageDraft, composer: MessageComposer) {
     val reader = LocalAttachments.current ?: return
     val pending by reader.pending.collectAsStateWithLifecycle()
-    val items = pending.filter { it.target == target }
-    if (draft.files.isEmpty() && items.isEmpty()) return
+    val items = pending.filter { it.target == target && it.editId == null }
+    UploadStrip(reader, draft.files, items, draft.locked, { composer.detach(target, it) }, { reader.upload(it, composer) })
+}
+
+@Composable
+internal fun UploadStrip(
+    reader: AttachmentReader, files: List<Attachment>, items: List<PendingUpload>, locked: Boolean,
+    detach: (String) -> Unit, retry: (Long) -> Unit,
+) {
+    if (files.isEmpty() && items.isEmpty()) return
     val ui = LocalStrings.current
     val colors = MaterialTheme.colorScheme
     val card = Modifier.background(colors.surfaceContainerHigh, RoundedCornerShape(14.dp)).padding(start = 10.dp)
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (file in draft.files) key(file.id) {
+        for (file in files) key(file.id) {
             Row(card, verticalAlignment = Alignment.CenterVertically) {
                 Text(file.name.ifBlank { ui.attachment }, Modifier.widthIn(max = 166.dp), maxLines = 1,
                     overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                IconButton(enabled = !draft.locked, onClick = { composer.detach(target, file.id) },
+                IconButton(enabled = !locked, onClick = { detach(file.id) },
                     modifier = Modifier.testTag("detach-${file.id}").semantics {
                         contentDescription = ui.fileLabel("Remove file", "Убрать файл") + " " + file.name
                     }) { Text("×", style = MaterialTheme.typography.titleLarge) }
@@ -147,7 +162,7 @@ internal fun AttachmentStrip(target: MessageTarget, draft: MessageDraft, compose
                     if (item.issue == null) ProgressBar(item.progress)
                     else Text(ui.issueLabel(item.issue), style = MaterialTheme.typography.labelSmall, color = colors.error)
                 }
-                if (item.issue != null) TextButton(onClick = { reader.upload(item.key, composer) },
+                if (item.issue != null) TextButton(onClick = { retry(item.key) },
                     modifier = Modifier.testTag("retry-upload-${item.key}")) {
                     Text(if (item.issue == TransferIssue.Metered) ui.fileLabel("Upload", "Отправить") else ui.retry)
                 }

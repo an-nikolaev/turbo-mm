@@ -43,6 +43,7 @@ private enum class ReleaseCheckResult { Idle, Checking, Absent, Current, Availab
 @Composable
 internal fun ReleaseUpdates(check: suspend () -> PublicRelease? = { ReleaseCheck.latest() }) {
     val ui = LocalStrings.current
+    val monitor = LocalUpdates.current
     val context = LocalContext.current
     val external = rememberExternalLink()
     val scope = rememberCoroutineScope()
@@ -81,9 +82,20 @@ internal fun ReleaseUpdates(check: suspend () -> PublicRelease? = { ReleaseCheck
     }
 
     val busy = result == CheckResult.Checking || result == CheckResult.Downloading
+    // A six-hour check can finish while the settings screen is still open.
+    // Leave in-flight transfers alone, but never offer a superseded download.
+    val announced = monitor?.available
+    LaunchedEffect(announced, result, verified) {
+        if (monitor == null || busy || verified != null || result == CheckResult.Saving) return@LaunchedEffect
+        if (release?.version != announced && (release != null || result != CheckResult.Error)) {
+            release = null
+            result = CheckResult.Idle
+        }
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp).testTag("release-updates")) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(ui.peopleText("Updates", "Обновления") + " · " + BuildConfig.VERSION_NAME, Modifier.weight(1f))
+            UpdateDot("release-update-dot")
             if (result == CheckResult.Saving || verified != null) CircularProgressIndicator(Modifier.size(20.dp))
             else if (busy) TextButton(onClick = {
                 task?.cancel()
@@ -95,6 +107,7 @@ internal fun ReleaseUpdates(check: suspend () -> PublicRelease? = { ReleaseCheck
                 task = scope.launch {
                     try {
                         val found = check()
+                        monitor?.checked(found)
                         result = when {
                             found == null -> CheckResult.Absent
                             !found.newerThan(BuildConfig.VERSION_NAME) -> CheckResult.Current
@@ -111,7 +124,11 @@ internal fun ReleaseUpdates(check: suspend () -> PublicRelease? = { ReleaseCheck
             }) { Text(ui.peopleText("Check", "Проверить")) }
         }
         val label = when (result) {
-            CheckResult.Idle -> ui.peopleText("Check GitHub Releases manually", "Проверка GitHub Releases вручную")
+            CheckResult.Idle -> monitor?.available?.let {
+                ui.channelText("Доступна версия $it. Нажмите «Проверить» для загрузки.",
+                    "Version $it is available. Tap Check to download.")
+            } ?: if (monitor?.enabled == true) ui.channelText("Источник обновлений — GitHub Releases", "Updates from GitHub Releases")
+            else ui.peopleText("Check GitHub Releases manually", "Проверка GitHub Releases вручную")
             CheckResult.Checking -> ui.peopleText("Checking GitHub…", "Проверяем GitHub…")
             CheckResult.Absent -> ui.peopleText("No public releases found", "Публичных релизов пока нет")
             CheckResult.Current -> ui.peopleText("Up to date", "Установлена актуальная версия")

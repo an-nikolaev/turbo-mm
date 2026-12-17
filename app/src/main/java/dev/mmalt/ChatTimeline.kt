@@ -122,6 +122,8 @@ internal fun ChatTimeline(
         }
     }
     val ready = marker == null || positioned
+    val arrivals = arrivals(list, posts, enabled = active && ready && !gap && !state.contextView &&
+        state.focusPost == null && !state.locatingUnread && !state.unreadIssue) { it.id }
     if (active && gap && head != null && ready && !state.contextView && !state.locatingUnread && !state.unreadIssue) {
         LaunchedEffect(list, lifecycle, head.id) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -189,7 +191,7 @@ internal fun ChatTimeline(
                 if (height != null) list.scrollToItem(unreadIndex + offset, height - layout.viewportSize.height * 4 / 5)
             }
             positioned = true
-        } else if (!list.isScrollInProgress && !list.canScrollBackward && marker == null) list.scrollToItem(0)
+        }
     }
     if (active && ready && !state.locatingUnread && timeline.before != null && !state.loadingOlder &&
         !state.olderFailed && state.timelineSync.issue == null) {
@@ -261,8 +263,9 @@ internal fun ChatTimeline(
                     scope.launch { list.scrollToItem(0) }
                 },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).testTag("latest"),
-            ) { Text(ui.latest) }
+            ) { Text(ui.jumpLabel(arrivals)) }
         }
+        if (active) SelectionBar(folds.selection, posts)
         if (state.contextView) {
             FilledTonalButton(onClick = onLatest,
                 modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp).testTag("latest")) {
@@ -379,7 +382,11 @@ internal fun PostRowContent(
     post: ChatPost, author: String, time: String, grouped: Boolean,
     folds: MessageFolds? = null, showStatus: Boolean = true, onThread: (() -> Unit)? = null,
 ) {
-    MessageScale { MessageRow(post, author, time, grouped, folds, showStatus, onThread) }
+    MessageScale {
+        SelectablePost(folds?.selection, post, author) {
+            MessageRow(post, author, time, grouped, folds, showStatus, onThread)
+        }
+    }
 }
 
 @Composable
@@ -391,29 +398,38 @@ private fun MessageRow(
     val actions = LocalPostActions.current
     val ui = LocalStrings.current
     var showMenu by remember(post.id) { mutableStateOf(false) }
+    val layout = LocalThemePreferences.current?.layout ?: MessageLayout()
     // Preserve the hit targets of links, thumbnails and reactions inside the message.
-    val open by rememberUpdatedState(onThread)
+    val expandFirst = layout.expandFirst && folds != null
+    val open by rememberUpdatedState<() -> Unit> {
+        if (!expandFirst || folds?.expand(post.id) != true) onThread?.invoke()
+    }
     val gestures = if (post.deleted || actions == null && onThread == null) Modifier else Modifier
         .semantics {
-            if (onThread != null) onClick(ui.openThread) { onThread(); true }
+            if (onThread != null) onClick(ui.openThread) { open(); true }
             if (actions != null) onLongClick(ui.messageActions) { showMenu = true; true }
         }
-        .pointerInput(post.id, actions != null, onThread != null) {
+        .pointerInput(post.id, actions != null, onThread != null, expandFirst) {
             detectTapGestures(
-                onTap = if (onThread != null) { _ -> open?.invoke() } else null,
+                onTap = if (onThread != null || expandFirst) { _ -> open() } else null,
                 onLongPress = if (actions != null) { _ -> showMenu = true } else null,
             )
         }
-    if (showMenu && actions != null) MessageActions(actions, post, author, onThread) { showMenu = false }
-    val layout = LocalThemePreferences.current?.layout ?: MessageLayout()
+    if (showMenu && actions != null) MessageActions(actions, post, author, onThread, folds?.selection) { showMenu = false }
     val action = when {
-        post.deleted || actions == null -> RightSwipe.Off
+        post.deleted -> RightSwipe.Off
+        layout.swipe == RightSwipe.Thread -> if (onThread == null) RightSwipe.Off else RightSwipe.Thread
+        actions == null -> RightSwipe.Off
         layout.swipe == RightSwipe.Quote && !actions.tools.canCompose(post) -> RightSwipe.Off
         else -> layout.swipe
     }
     val swipe = messageSwipe(post.id, action) {
-        if (action == RightSwipe.Menu) showMenu = true
-        else actions?.tools?.select(post, author, PostTool.Quote)
+        when (action) {
+            RightSwipe.Menu -> showMenu = true
+            RightSwipe.Thread -> onThread?.invoke()
+            RightSwipe.Quote -> actions?.tools?.select(post, author, PostTool.Quote)
+            RightSwipe.Off -> Unit
+        }
     }
     val spacing = layout.spacing
     Row(Modifier.testTag("message-body-${post.id}").then(gestures).then(swipe)

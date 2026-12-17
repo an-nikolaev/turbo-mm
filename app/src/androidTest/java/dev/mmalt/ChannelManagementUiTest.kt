@@ -39,6 +39,8 @@ class ChannelManagementUiTest {
     private val writes = mutableListOf<String>()
     private var opened = ""
     private var followed: ChatLink? = null
+    private var invited = false
+    private val alerts = JSONObject()
     private val manager = ChannelManager(scope, AccountApi("test") { request: Request ->
         val path = request.url.encodedPath.removePrefix("/api/v4")
         val body = Buffer().also { request.body?.writeTo(it) }.readUtf8()
@@ -49,8 +51,21 @@ class ChannelManagementUiTest {
                 """[{"id":"$other","team_id":"$team","name":"test","type":"O","display_name":"Test room"}]"""
             path == "/channels/$other/members" -> body
             path == "/channels/$room/members/$user" && request.method == "DELETE" -> """{"status":"OK"}"""
-            path == "/channels/$room/members/$user" -> """{"user_id":"$user","channel_id":"$room","notify_props":{}}"""
-            path.endsWith("/notify_props") -> """{"status":"OK"}"""
+            path == "/channels/$room/members/$user" -> """{"user_id":"$user","channel_id":"$room","notify_props":$alerts}"""
+            path.endsWith("/notify_props") -> {
+                val patch = JSONObject(body)
+                patch.keys().forEach { alerts.put(it, patch.getString(it)) }
+                """{"status":"OK"}"""
+            }
+            path == "/channels/$room/members" && request.method == "POST" -> {
+                assertEquals(other, JSONObject(body).getString("user_id"))
+                invited = true
+                body
+            }
+            path == "/channels/$room/members/$other" && request.method == "DELETE" -> {
+                invited = false
+                """{"status":"OK"}"""
+            }
             path.endsWith("/categories/order") -> {
                 categories = JSONObject(categories).put("order", org.json.JSONArray(body)).toString()
                 body
@@ -70,15 +85,23 @@ class ChannelManagementUiTest {
                 }
                 categories
             }
-            path == "/users" -> """[{"id":"$user","username":"test"}]"""
+            path == "/users/search" -> {
+                val params = JSONObject(body)
+                if (params.optString("not_in_channel_id") == room && !invited ||
+                    params.optString("in_channel_id") == room && invited)
+                    """[{"id":"$other","username":"alex"}]""" else "[]"
+            }
+            path == "/users" -> if (invited) """[{"id":"$user","username":"test"},{"id":"$other","username":"alex"}]"""
+                else """[{"id":"$user","username":"test"}]"""
             path == "/channels/$room" || path == "/channels/$room/patch" -> {
                 val header = if (request.method == "GET") "Original" else JSONObject(body).getString("header")
                 """{"id":"$room","team_id":"$team","type":"O","header":"$header","purpose":"For testing"}"""
             }
             path == "/channels/$room/pinned" -> """{"order":["$other"],"posts":{"$other":
                 {"id":"$other","channel_id":"$room","message":"Pinned note","create_at":2}}}"""
-            path == "/teams/$team/files/search" -> """{"order":["$other"],"file_infos":{"$other":
-                {"id":"$other","channel_id":"$room","name":"test.pdf"}}}"""
+            path == "/teams/$team/files/search" -> """{"order":["$other","$team"],"file_infos":{"$other":
+                {"id":"$other","channel_id":"$room","post_id":"$team","name":"test.pdf"},
+                "$team":{"id":"$team","channel_id":"$room","name":"shot.jpg"}}}"""
             else -> error("Unexpected route $path")
         }
     }, sidebar, {}, Dispatchers.Main.immediate)
@@ -211,6 +234,69 @@ class ChannelManagementUiTest {
         compose.runOnIdle {
             assertEquals(ChatLink.Post(other), followed)
             assertTrue(writes.isEmpty())
+        }
+    }
+
+    @Test fun switchingToPhotosFiltersTheFileListAndAnOriginalOpensInsideTheApp() {
+        show()
+        compose.onNodeWithTag("channel-$room").performTouchInput { longClick() }
+        compose.onNodeWithTag("channel-info").performClick()
+        compose.onNodeWithTag("channel-tab-2").performClick()
+        compose.onNodeWithText("test.pdf").assertIsDisplayed()
+        compose.onNodeWithTag("library-photos").performClick()
+        compose.onNodeWithText("test.pdf").assertDoesNotExist()
+        // The fixture has no media client. The gallery keeps the attachment name as a fallback.
+        compose.onNodeWithText("shot.jpg").assertIsDisplayed()
+        compose.onNodeWithTag("library-all").performClick()
+        compose.onNodeWithTag("file-post-$other").performClick()
+        compose.runOnIdle {
+            assertEquals(ChatLink.Post(team), followed)
+            assertTrue(writes.isEmpty())
+        }
+    }
+
+    @Test fun notificationDialogOnlyWritesOnSaveAndKeepsOtherSettings() {
+        alerts.put("desktop", "all")
+        show()
+        compose.onNodeWithTag("channel-$room").performTouchInput { longClick() }
+        compose.onNodeWithTag("channel-info").performClick()
+        compose.onNodeWithTag("channel-notifications").performClick()
+        compose.onNodeWithTag("channel-save-notifications").assertIsNotEnabled()
+        compose.onNodeWithTag("channel-level-mark_unread").performScrollTo().performClick()
+        compose.onNodeWithTag("channel-level-mark_unread-mention").performClick()
+        compose.runOnIdle { assertTrue(writes.isEmpty()) }
+        compose.onNodeWithTag("channel-save-notifications").assertIsEnabled().performClick()
+        compose.onNodeWithTag("channel-save-notifications").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(listOf("/channels/$room/members/$user/notify_props"), writes)
+            assertEquals("mention", alerts.getString("mark_unread"))
+            assertEquals("all", alerts.getString("desktop"))
+        }
+    }
+
+    @Test fun changingAnotherMembersAccessAlwaysRequiresConfirmation() {
+        show(channel.copy(slug = "room"))
+        compose.onNodeWithTag("channel-$room").performTouchInput { longClick() }
+        compose.onNodeWithTag("channel-info").performClick()
+        compose.onNodeWithTag("change-member-$user").assertDoesNotExist()
+        compose.onNodeWithTag("invite-mode").performClick()
+        compose.onNodeWithTag("member-search").performTextInput("@alex")
+        val target = "change-member-$other"
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag(target).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(target).performClick()
+        compose.runOnIdle { assertTrue(writes.isEmpty()) }
+        compose.onNodeWithTag("confirm-member-change").performClick()
+        compose.onNodeWithTag("copy-member-$other").assertIsDisplayed()
+        compose.onNodeWithTag("member-search").performTextInput("alex")
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag(target).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(target).performClick()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.runOnIdle { assertEquals(listOf("/channels/$room/members"), writes) }
+        compose.onNodeWithTag(target).performClick()
+        compose.onNodeWithTag("confirm-member-change").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("/channels/$room/members", "/channels/$room/members/$other"), writes)
+            assertFalse(invited)
         }
     }
 

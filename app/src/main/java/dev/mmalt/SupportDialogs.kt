@@ -1,0 +1,138 @@
+package dev.mmalt
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.ConnectivityManager
+import android.os.Build
+import android.os.PowerManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+
+internal val UiStrings.whatsNewTitle get() = channelText("Что нового", "What’s new")
+internal val UiStrings.diagnosticsTitle get() = channelText("Диагностика", "Diagnostics")
+
+@Composable
+internal fun UpdateDot(tag: String, modifier: Modifier = Modifier) {
+    val version = LocalUpdates.current?.available ?: return
+    val label = LocalStrings.current.channelText("Доступна версия $version", "Update available, version $version")
+    Box(modifier.size(12.dp).testTag(tag).semantics { contentDescription = label }
+        .background(MaterialTheme.colorScheme.surface, CircleShape).padding(2.dp)
+        .background(MaterialTheme.colorScheme.error, CircleShape))
+}
+
+@Composable
+internal fun AutomaticUpdateOption(monitor: UpdateMonitor) {
+    val ui = LocalStrings.current
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("auto-update-check")
+        .toggleable(monitor.enabled, role = Role.Switch, onValueChange = monitor::enable)
+        .padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(ui.channelText("Проверять обновления", "Check automatically"))
+            Text(ui.channelText("Раз в 6 часов при открытом приложении. APK скачивается только по запросу.",
+                "Every 6 hours while the app is open. APK downloads are always manual."),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(monitor.enabled, onCheckedChange = null)
+    }
+}
+
+@Composable
+internal fun WhatsNewDialog(close: () -> Unit) {
+    val ui = LocalStrings.current
+    AlertDialog(onDismissRequest = close, modifier = Modifier.testTag("whats-new-dialog"),
+        title = { Text(ui.whatsNewTitle) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.35.0")
+                Text(ui.channelText("Листайте фотографии в сообщении по горизонтали. В галерее коснитесь фото, чтобы убрать кнопки, или смахните вниз для выхода.",
+                    "Swipe through photos within a message. Tap a photo in the viewer to hide controls or swipe down to close."))
+                Text(ui.channelText("В редакторе можно менять вложения. Удерживайте сообщение, чтобы выбрать несколько сообщений сразу.",
+                    "Edit message attachments. Long press a message to start selecting several at once."))
+                Text(ui.channelText("Первый тап раскрывает длинное сообщение, следующий открывает тред. Это можно изменить в разделе «Сообщения и жесты».",
+                    "Tap a long message to expand it, then tap to open its thread. Change this in Messages & gestures."))
+                Text(ui.channelText("Новые ответы появляются внизу открытого треда. Если вы читаете историю, кнопка покажет, сколько пришло новых сообщений.",
+                    "Threads follow incoming replies at the bottom. While reading history, look for the new message count on the jump button."))
+                Text(ui.channelText("В сведениях о канале ищите файлы и участников, меняйте настройки уведомлений.",
+                    "Channel details now include files, member search and notification preferences."))
+                Text(ui.channelText("В настройках можно включить проверку обновлений раз в 6 часов и скопировать отчёт для обратной связи.",
+                    "Settings now offer update checks every 6 hours and a short diagnostic report you can copy for feedback."))
+                ReleaseHeading("0.31.1")
+                Text(ui.channelText("Первый публичный выпуск. Чат с собой подписан именем. При редактировании клавиатура предлагает заглавные буквы в начале предложений.",
+                    "First public release. Your self-chat shows your name. Editing requests automatic sentence capitalization."))
+            }
+        },
+        confirmButton = { TextButton(onClick = close) { Text(ui.close) } },
+    )
+}
+
+@Composable
+private fun ReleaseHeading(version: String) {
+    Text(version, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.primary)
+}
+
+// Only bounded counters, flags and enums. Do not include identifiers, log lines,
+// exception messages, paths, account information or any text from the server.
+internal fun supportReport(context: Context, state: ChatState?): String = buildString {
+    appendLine("Turbo MM " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")")
+    appendLine("Android API " + Build.VERSION.SDK_INT)
+    val network = context.getSystemService(ConnectivityManager::class.java)
+    appendLine("Network available=" + (network?.activeNetwork != null) + ", metered=" + network?.isActiveNetworkMetered)
+    appendLine("Battery saver=" + context.getSystemService(PowerManager::class.java)?.isPowerSaveMode)
+    val runtime = Runtime.getRuntime()
+    appendLine("Heap MiB=" + ((runtime.totalMemory() - runtime.freeMemory()) shr 20) + "/" + (runtime.maxMemory() shr 20))
+    if (state != null) {
+        fun SyncState.status() = if (refreshing) "busy" else issue?.name ?: "idle"
+        appendLine("WebSocket connected=" + state.connected)
+        appendLine("Sync directory=" + state.directorySync.status() + ", timeline=" + state.timelineSync.status())
+        appendLine("Read receipts pending=" + state.pendingReads.size + ", failed=" + state.failedReads.size)
+    }
+    val background = BackgroundChecks.diagnostics(context)
+    append("Notifications scheduled=" + background.scheduled + ", last=" + (background.result?.name ?: "-"))
+}
+
+@Composable
+internal fun DiagnosticDialog(close: () -> Unit) {
+    val context = LocalContext.current
+    val ui = LocalStrings.current
+    val snapshot = LocalDiagnostics.current
+    val report = remember { supportReport(context, snapshot()) }
+    var copied by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = close, title = { Text(ui.diagnosticsTitle) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(ui.channelText("Можно скопировать эти данные для отчёта об ошибке. Они не отправляются автоматически.",
+                    "Copy these details for a bug report. Nothing is sent automatically."))
+                SelectionContainer { Text(report, Modifier.testTag("diagnostic-preview"), style = MaterialTheme.typography.bodyMedium) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                context.getSystemService(ClipboardManager::class.java)?.let {
+                    it.setPrimaryClip(ClipData.newPlainText("Turbo MM", report))
+                    copied = true
+                }
+            }, modifier = Modifier.testTag("copy-diagnostics")) {
+                Text(if (copied) ui.channelText("Скопировано", "Copied") else ui.channelText("Копировать", "Copy"))
+            }
+        },
+        dismissButton = { TextButton(onClick = close) { Text(ui.close) } },
+    )
+}

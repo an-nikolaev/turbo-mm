@@ -37,7 +37,10 @@ internal class ChatController(
     private val scope = CoroutineScope(parent.coroutineContext + session)
     val features = createFeatures?.invoke(scope)
     val postPreviews = PostPreviewReader(scope, source, io, expired)
-    val editor = features?.edits?.let { PostEditor(scope, it, io, expired, ::edited) }
+    val editor = features?.edits?.let { api ->
+        PostEditor(scope, api, io, expired, features.attachments,
+            savedFiles = { edited(it, it.text, it) }) { post, text -> edited(post, text, null) }
+    }
     private val changes = MutableStateFlow(ChatState())
     val state = changes.asStateFlow()
     private val notices = MutableSharedFlow<Notice>(extraBufferCapacity = 4)
@@ -49,6 +52,7 @@ internal class ChatController(
 
     private val database = Mutex()
     private var polling: Job? = null
+    private var noNetwork = false
     private var directoryJob: Job? = null
     private var peers: Job? = null
     private var latest: Job? = null
@@ -70,6 +74,18 @@ internal class ChatController(
     val linkHistory = PostLinkHistory()
     val botActions = features?.botActions?.let { api ->
         BotActionReader(scope, api, expired, features.botForms, io, ::activeCardChannel, ::refreshCardChannel)
+    }
+
+    suspend fun editHistory(post: ChatPost): List<PostRevision> {
+        val api = checkNotNull(features?.api)
+        val self = current.directory.selfId
+        return try {
+            withContext(io) { api.editHistory(post, self) }
+        } catch (e: ChatHttpException) {
+            currentCoroutineContext().ensureActive()
+            if (e.status == 401) expired()
+            throw e
+        }
     }
 
     private fun activeCardChannel(id: String): Boolean {
@@ -168,6 +184,7 @@ internal class ChatController(
 
     fun resume() {
         if (polling?.isActive == true) return
+        noNetwork = false
         refreshDirectory()
         features?.threads?.refresh()
         features?.bookmarks?.refresh()
@@ -182,6 +199,7 @@ internal class ChatController(
             var ticks = 0
             while (true) {
                 delay(15_000)
+                if (noNetwork) continue
                 val reconcile = ++ticks % 4 == 0
                 if (reconcile) features?.emojis?.refresh()
                 if (reconcile) features?.feed?.refresh()
@@ -202,6 +220,7 @@ internal class ChatController(
         var postsUpdate: Job? = null
         var threadUpdate: Job? = null
         var folders = false
+        var routeSeen = false
         events.collect { event ->
             val change = when (event) {
                 LiveEvent.Expired -> { expired(); return@collect }
@@ -211,13 +230,26 @@ internal class ChatController(
                         features?.composer?.commands?.receive(event)
                     return@collect
                 }
-                LiveEvent.Offline -> {
+                LiveEvent.Offline, is LiveEvent.Route -> {
+                    if (event is LiveEvent.Route) {
+                        val restored = routeSeen && event.available
+                        routeSeen = true
+                        noNetwork = !event.available
+                        if (noNetwork) warming?.cancel()
+                        if (restored) {
+                            // REST may be reachable even when a proxy blocks WebSockets.
+                            refreshDirectory(quiet = true)
+                            if (!current.contextView) current.selected?.let { refreshPosts(it.id) }
+                            features?.threads?.refresh()
+                        }
+                    }
                     features?.people?.clearTyping()
                     features?.sidebar?.resetStream()
                     current = current.copy(connected = false)
                     return@collect
                 }
                 LiveEvent.Ready -> {
+                    noNetwork = false
                     features?.people?.reconnected()
                     features?.sidebar?.resetStream()
                     postPreviews.clear()
@@ -327,6 +359,12 @@ internal class ChatController(
                 }
             }
         }
+    }
+
+    fun trimMemory() {
+        warming?.cancel()
+        recent.clear()
+        features?.media?.trimMemory()
     }
 
     fun pause() {
@@ -1088,26 +1126,29 @@ internal class ChatController(
         return true
     }
 
-    private fun edited(post: ChatPost, text: String) {
+    private fun edited(post: ChatPost, text: String, attachments: ChatPost?) {
         val channel = post.channelId
         if (current.directory.channels.none { it.id == channel }) return
         postPreviews.invalidate(post.id, deleted = false)
         linkHistory.invalidate(channel, post.id)
         fun Timeline.updated() = copy(posts = posts.map {
-            if (it.id == post.id && it.channelId == channel && !it.deleted) it.copy(text = text, edited = true, linkPreview = null) else it
+            if (it.id == post.id && it.channelId == channel && !it.deleted) it.applyEdit(text, attachments) else it
         })
         recent[channel]?.let { recent[channel] = it.updated() }
         if (current.selected?.id == channel) {
             current = current.copy(timeline = current.timeline.updated(), unreadWindow = current.unreadWindow?.updated())
         }
-        features?.threads?.updateText(channel, post.id, text, post.rootId)
-        features?.bookmarks?.updateText(channel, post.id, text)
-        features?.search?.updateText(channel, post.id, text)
-        features?.mentions?.updateText(channel, post.id, text)
-        features?.feed?.updateText(channel, post.id, text)
+        features?.threads?.updateText(channel, post.id, text, post.rootId, attachments = attachments)
+        features?.bookmarks?.updateText(channel, post.id, text, attachments)
+        features?.search?.updateText(channel, post.id, text, attachments)
+        features?.mentions?.updateText(channel, post.id, text, attachments)
+        features?.feed?.updateText(channel, post.id, text, attachments)
         scope.launch {
             try {
-                local { updateText(channel, post.id, text) }
+                local {
+                    if (attachments != null && this is RoomChatCache) updateAttachments(attachments)
+                    else updateText(channel, post.id, text)
+                }
             } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
                 notices.tryEmit(Notice.EditedOffline)

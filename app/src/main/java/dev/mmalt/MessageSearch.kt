@@ -236,9 +236,9 @@ internal class MessageSearch(
         updateResults { state -> state.restrict { it.id != id } }
     }
 
-    fun updateText(channelId: String, postId: String, text: String) {
+    fun updateText(channelId: String, postId: String, text: String, attachments: ChatPost? = null) {
         fun edit(post: ChatPost) = if (post.channelId == channelId && post.id == postId)
-            post.copy(text = text, edited = true, linkPreview = null) else post
+            post.applyEdit(text, attachments) else post
         savedPosts = savedPosts.map(::edit)
         updateResults { state ->
             val edited = state.copy(posts = state.posts.map(::edit))

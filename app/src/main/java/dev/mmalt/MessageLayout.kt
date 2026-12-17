@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,12 +28,13 @@ internal enum class MessageSpacing(val first: Int, val grouped: Int, val bottom:
     Compact(6, 1, 1), Regular(12, 4, 2), Relaxed(18, 8, 4)
 }
 
-internal enum class RightSwipe { Off, Quote, Menu }
+internal enum class RightSwipe { Off, Quote, Menu, Thread }
 
 internal data class MessageLayout(
     val scale: Int = 100,
     val spacing: MessageSpacing = MessageSpacing.Regular,
     val swipe: RightSwipe = RightSwipe.Off,
+    val expandFirst: Boolean = true,
 )
 
 internal val fontSizes = listOf(85, 100, 115, 130)
@@ -66,8 +68,16 @@ internal fun MessageLayoutDialog(prefs: ThemePreferences, close: () -> Unit) {
                     ui.channelText("Широкие", "Relaxed")
                 ), value.spacing.ordinal, "spacing") { prefs.messages(value.copy(spacing = MessageSpacing.entries[it])) }
                 Options(ui.channelText("Свайп вправо по сообщению", "Swipe right on a message"), listOf(
-                    ui.channelText("Выключен", "Off"), ui.channelText("Цитировать", "Quote"), ui.messageActions
+                    ui.channelText("Выключен", "Off"), ui.channelText("Цитировать", "Quote"), ui.messageActions, ui.openThread
                 ), value.swipe.ordinal, "swipe") { prefs.messages(value.copy(swipe = RightSwipe.entries[it])) }
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("layout-expand-first")
+                    .toggleable(value.expandFirst, role = Role.Switch) { prefs.messages(value.copy(expandFirst = it)) },
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(ui.channelText("Первый тап раскрывает длинное сообщение, второй открывает тред",
+                        "Tap once to expand a long message, then again to open its thread"),
+                        modifier = Modifier.weight(1f).padding(end = 8.dp))
+                    Switch(checked = value.expandFirst, onCheckedChange = null)
+                }
             }
         },
         confirmButton = { TextButton(onClick = close, modifier = Modifier.testTag("layout-close")) { Text(ui.close) } })

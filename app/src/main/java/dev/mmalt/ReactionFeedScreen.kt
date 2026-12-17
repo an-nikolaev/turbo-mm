@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
@@ -77,7 +76,7 @@ internal fun ReactionFeedScreen(
             HorizontalDivider()
             if (entries.isEmpty()) {
                 EmptyChat(state.sync, state.fetchedAt, ui.emptyReactionFeed, ::refresh)
-            } else LazyColumn(Modifier.fillMaxSize().testTag("reaction-feed-list"), state = list) {
+            } else LatestFirstList("reaction-feed-list", list, entries, { it.id }) {
                 items(entries, key = { it.id }) { entry ->
                     val post = entry.post
                     val channel = channels.getValue(post.channelId)

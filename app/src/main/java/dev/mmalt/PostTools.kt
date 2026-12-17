@@ -10,7 +10,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.launch
 
 internal enum class PostTool { Quote, Forward, Delete }
-internal data class ToolRequest(val post: ChatPost, val author: String, val action: PostTool)
+internal data class ToolRequest(
+    val post: ChatPost, val author: String, val action: PostTool,
+    val additional: List<SelectedMessage> = emptyList(),
+)
+
+internal fun ToolRequest.quotation(ui: UiStrings, link: (ChatPost) -> String): String = buildString {
+    append(quotedMessage(author, post.copyableText(), link(post), ui))
+    for ((other, name) in additional) append(quotedMessage(name, other.copyableText(), link(other), ui))
+}
 
 internal fun quotedMessage(author: String, text: String, link: String, ui: UiStrings): String {
     // Use the permalink for files. An attachment ID from one channel cannot be reused in another.
@@ -29,6 +37,11 @@ internal class PostTools(private val reader: ChatController, private val link: (
         pending = ToolRequest(post, author, action)
     }
 
+    fun forward(rows: List<SelectedMessage>) {
+        val first = rows.first()
+        pending = ToolRequest(first.post, first.author, PostTool.Forward, rows.drop(1))
+    }
+
     suspend fun apply(request: ToolRequest, channel: String, ui: UiStrings, peer: String? = null): Boolean {
         val post = request.post
         if (request.action == PostTool.Delete) return reader.deletePost(post)
@@ -41,7 +54,9 @@ internal class PostTools(private val reader: ChatController, private val link: (
         val thread = features.threads.state.value
         val reply = request.action == PostTool.Quote && thread.visible && thread.channelId == channel && thread.rootId != null
         val target = MessageTarget(channel, if (reply) thread.rootId.orEmpty() else "")
-        if (!canCompose(post) || !composer.appendText(target, quotedMessage(request.author, post.text, link(post), ui))) return false
+        if (!canCompose(post) || request.additional.any { !canCompose(it.post) || it.post.channelId != post.channelId }) return false
+        // Append all excerpts in one edit so a failed target cannot leave a half-written draft.
+        if (!composer.appendText(target, request.quotation(ui, link))) return false
         if (!reply) {
             features.threads.close()
             reader.open(destination)

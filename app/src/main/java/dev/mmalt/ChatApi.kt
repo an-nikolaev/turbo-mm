@@ -204,6 +204,14 @@ private inline fun <T> json(parse: () -> T): T = try {
 private fun JSONObject.text(key: String) = opt(key) as? String ?: ""
 private fun JSONObject.id() = text("id").takeIf(ID::matches) ?: throw JSONException("Invalid ID")
 
+// Only use metadata as a fallback when the server omitted file_ids entirely.
+// An explicit empty list must never resurrect a removed or hidden attachment.
+internal fun JSONObject.visibleFileIds(): JSONArray? = when {
+    optLong("delete_at") != 0L || text("type") == "burn_on_read" -> null
+    has("file_ids") -> optJSONArray("file_ids")
+    else -> receiptFiles()?.takeIf { it.isNotEmpty() }?.let { JSONArray(it) }
+}
+
 private fun JSONObject.toChannel(selfId: String, teams: Map<String, String>, slugs: Map<String, String>): ChatChannel? {
     if (optLong("delete_at") != 0L) return null
     val kind = when (getString("type")) {
@@ -258,11 +266,7 @@ internal fun JSONObject.toPost(id: String, channelId: String): ChatPost {
         props?.optBoolean("use_user_icon") == true -> if (ID.matches(author)) "$SERVER/api/v4/users/$author/image" else null
         else -> webhookIconUrl(props?.text("override_icon_url").orEmpty())
     }
-    val files = when {
-        hidden -> null
-        has("file_ids") -> optJSONArray("file_ids")
-        else -> receiptFiles()?.takeIf { it.isNotEmpty() }?.let { JSONArray(it) }
-    }
+    val files = visibleFileIds()
     val images = mutableListOf<String>()
     val documents = mutableListOf<Attachment>()
     if (files != null) {

@@ -27,13 +27,15 @@ internal fun ClipData.imageUris(): List<Uri> {
 // Read the clipboard only for an explicit Paste or Ctrl+V. Never coerce a URI to text.
 internal fun Context.pasteImage(
     target: MessageTarget, reader: AttachmentReader, composer: MessageComposer, ui: UiStrings,
-) {
+) = pasteImage(ui) { reader.add(target, it, composer) }
+
+internal fun Context.pasteImage(ui: UiStrings, add: (List<Uri>) -> Boolean) {
     val files = try {
         getSystemService(ClipboardManager::class.java)?.primaryClip?.imageUris().orEmpty()
     } catch (_: RuntimeException) {
         emptyList()
     }
-    if (files.isEmpty() || !reader.add(target, files, composer)) {
+    if (files.isEmpty() || !add(files)) {
         Toast.makeText(this, ui.mediaLabel("Could not paste image", "Не удалось вставить изображение"),
             Toast.LENGTH_SHORT).show()
     }

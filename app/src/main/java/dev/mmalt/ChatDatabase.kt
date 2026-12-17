@@ -301,6 +301,10 @@ internal class RoomChatCache(private val db: ChatDatabase) : ChatCache, FeatureC
     override suspend fun updateText(channelId: String, postId: String, text: String) = db.withTransaction {
         dao.updateText(channelId, postId, text)
     }
+    suspend fun updateAttachments(edited: ChatPost) = db.withTransaction {
+        val row = dao.cachedPost(edited.id)?.takeIf { it.post.channelId == edited.channelId } ?: return@withTransaction
+        dao.savePosts(listOf(row.copy(post = row.post.applyEdit(edited.text, edited))))
+    }
     suspend fun saveReaction(channel: String, id: String, key: String, add: Boolean) = db.withTransaction {
         val post = dao.cachedPost(id)?.post?.takeIf { it.channelId == channel } ?: return@withTransaction
         val updated = post.reactions.changedReaction(key, add)

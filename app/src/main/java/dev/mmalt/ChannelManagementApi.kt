@@ -6,6 +6,20 @@ import java.io.IOException
 
 internal data class BrowseChannel(val id: String, val title: String, val slug: String, val purpose: String)
 internal data class ChannelPerson(val id: String, val title: String, val username: String)
+internal data class ChannelFile(val attachment: Attachment, val photo: Boolean, val postId: String?)
+internal enum class ChannelNotifyField(val key: String, vararg val choices: String) {
+    Unread("mark_unread", "all", "mention"),
+    Desktop("desktop", "default", "all", "mention", "none"),
+    Mobile("push", "default", "all", "mention", "none"),
+    Email("email", "default", "true", "false"),
+    IgnoreMentions("ignore_channel_mentions", "default", "on", "off"),
+}
+
+internal data class ChannelNotifications(
+    val channel: String, val user: String, val levels: Map<ChannelNotifyField, String>,
+) {
+    val muted get() = levels[ChannelNotifyField.Unread] == "mention"
+}
 internal data class ChannelPage<T>(val rows: List<T>, val more: Boolean = false)
 internal class FolderConflict : IOException()
 internal class FolderNameTaken : IOException()
@@ -252,6 +266,37 @@ internal class ChannelManagementApi(private val api: AccountApi) {
         if (result.optString("status") != "OK") throw IOException("Notification settings not confirmed")
     }
 
+    suspend fun notifications(channel: String, user: String): ChannelNotifications {
+        val member = JSONObject(api.get("/channels/${channel.id()}/members/${user.id()}"))
+        require(member.label("channel_id") == channel && member.label("user_id") == user)
+        val props = member.getJSONObject("notify_props")
+        return ChannelNotifications(channel, user, ChannelNotifyField.entries.associateWith { field ->
+            props.label(field.key).ifEmpty { field.choices.first() }
+        })
+    }
+
+    // Mattermost merges partial notify_props. Don't reset other devices' sounds, thread settings,
+    // or an unrelated option changed in the browser while this dialog was open.
+    suspend fun saveNotifications(before: ChannelNotifications, levels: Map<ChannelNotifyField, String>): ChannelNotifications {
+        val edits = levels.filter { (field, value) -> value != before.levels[field] }
+        require(edits.isNotEmpty() && edits.all { (field, value) -> value in field.choices })
+        val latest = notifications(before.channel, before.user)
+        val body = JSONObject()
+        edits.forEach { (field, value) ->
+            if (latest.levels[field] != value) {
+                if (before.levels[field] != latest.levels[field]) throw ChannelDetailsConflict()
+                body.put(field.key, value)
+            }
+        }
+        if (body.length() == 0) return latest
+        val path = "/channels/${before.channel}/members/${before.user}/notify_props"
+        if (JSONObject(api.put(path, body.toString())).optString("status") != "OK")
+            throw IOException("Notification settings not confirmed")
+        val saved = notifications(before.channel, before.user)
+        if (edits.any { (field, level) -> saved.levels[field] != level }) throw ChannelDetailsConflict()
+        return saved
+    }
+
     suspend fun browse(team: String, query: String, page: Int): ChannelPage<BrowseChannel> {
         require(page >= 0)
         val path = "/teams/${team.id()}/channels"
@@ -268,7 +313,7 @@ internal class ChannelManagementApi(private val api: AccountApi) {
 
     suspend fun join(channel: String, user: String) {
         val body = JSONObject().put("user_id", user.id()).put("channel_id", channel.id())
-        val response = JSONObject(api.post("/channels/$channel/members", body.toString()))
+        val response = JSONObject(api.postOnce("/channels/$channel/members", body.toString()))
         if (response.optString("user_id") != user || response.optString("channel_id") != channel)
             throw IOException("Membership not confirmed")
     }
@@ -279,16 +324,39 @@ internal class ChannelManagementApi(private val api: AccountApi) {
         if (result.optString("status") != "OK") throw IOException("Channel departure not confirmed")
     }
 
+    private fun JSONArray.people() = objects().mapNotNull { row ->
+        if (row.optLong("delete_at") != 0L) return@mapNotNull null
+        val username = row.label("username")
+        if (username.isBlank()) return@mapNotNull null
+        val name = listOf(row.label("first_name"), row.label("last_name")).filter(String::isNotBlank).joinToString(" ")
+        ChannelPerson(row.getString("id").id(), name.ifBlank { "@$username" }, username)
+    }
+
     suspend fun members(channel: String, page: Int): ChannelPage<ChannelPerson> {
         require(page >= 0)
         val rows = JSONArray(api.get("/users?in_channel=${channel.id()}&page=$page&per_page=$PAGE_SIZE"))
-        val results = rows.objects().mapNotNull { row ->
-            if (row.optLong("delete_at") != 0L) return@mapNotNull null
-            val username = row.label("username")
-            val name = listOf(row.label("first_name"), row.label("last_name")).filter(String::isNotBlank).joinToString(" ")
-            ChannelPerson(row.getString("id").id(), name.ifBlank { "@$username" }, username)
+        return ChannelPage(rows.people(), rows.length() == PAGE_SIZE)
+    }
+
+    suspend fun findPeople(channel: ChatChannel, term: String, invite: Boolean): ChannelPage<ChannelPerson> {
+        val query = term.trim().removePrefix("@").trim()
+        require(query.isNotEmpty())
+        val body = JSONObject().put("term", query).put("limit", PAGE_SIZE)
+        if (invite) {
+            require(channel.hasDescription)
+            body.put("team_id", channel.teamId.id()).put("not_in_channel_id", channel.id.id())
+        } else body.put("in_channel_id", channel.id.id())
+        return ChannelPage(JSONArray(api.post("/users/search", body.toString())).people())
+    }
+
+    suspend fun changeMember(channel: ChatChannel, self: String, person: String, add: Boolean) {
+        require(channel.hasDescription && threadIdPattern.matches(channel.id) && threadIdPattern.matches(channel.teamId))
+        require(person.id() != self.id())
+        if (add) join(channel.id, person) else {
+            require(channel.canLeave)
+            val result = JSONObject(api.deleteOnce("/channels/${channel.id}/members/$person"))
+            if (result.optString("status") != "OK") throw IOException("Member removal not confirmed")
         }
-        return ChannelPage(results, rows.length() == PAGE_SIZE)
     }
 
     suspend fun pins(channel: String): ChannelPage<ChatPost> {
@@ -303,6 +371,11 @@ internal class ChannelManagementApi(private val api: AccountApi) {
     }
 
     suspend fun files(channel: String, team: String?, page: Int): ChannelPage<Attachment> {
+        val result = gallery(channel, team, page)
+        return ChannelPage(result.rows.map { it.attachment }, result.more)
+    }
+
+    suspend fun gallery(channel: String, team: String?, page: Int): ChannelPage<ChannelFile> {
         require(page >= 0)
         val body = JSONObject().put("terms", "channel:${channel.id()}").put("is_or_search", false)
             .put("page", page).put("per_page", PAGE_SIZE)
@@ -313,8 +386,45 @@ internal class ChannelManagementApi(private val api: AccountApi) {
         val results = order.mapNotNull { id ->
             val row = files.optJSONObject(id) ?: return@mapNotNull null
             if (row.label("id") != id || row.label("channel_id") != channel || row.optLong("delete_at") != 0L) null
-            else row.toAttachment()
+            else row.channelFile(row.label("post_id").takeIf(threadIdPattern::matches))
         }
-        return ChannelPage(results, order.size == PAGE_SIZE)
+        // Some Mattermost search backends use their own page size, independent of per_page.
+        return ChannelPage(results, order.size >= PAGE_SIZE)
     }
+
+    // Servers may disable file search. In that case walk uncollapsed posts, including replies.
+    suspend fun galleryHistory(channel: String, before: String?): ChannelPage<ChannelPostFiles> {
+        val older = before?.let { "&before=${it.id()}" }.orEmpty()
+        val data = JSONObject(api.get("/channels/${channel.id()}/posts?per_page=$PAGE_SIZE&collapsedThreads=false$older"))
+        val posts = data.getJSONObject("posts")
+        val order = data.getJSONArray("order").ids()
+        val rows = order.map { id ->
+            val post = posts.getJSONObject(id)
+            require(post.label("id") == id && post.label("channel_id") == channel)
+            val files = post.visibleFileIds()?.let { ids ->
+                val allowed = (0 until ids.length()).mapTo(hashSetOf()) { ids.optString(it) }
+                post.optJSONObject("metadata")?.optJSONArray("files")?.objects().orEmpty().mapNotNull { row ->
+                    if (row.optString("id") !in allowed || row.optLong("delete_at") != 0L ||
+                        row.label("channel_id").let { it.isNotEmpty() && it != channel } ||
+                        row.label("post_id").let { it.isNotEmpty() && it != id }) null
+                    else row.channelFile(id)
+                }
+            }.orEmpty()
+            ChannelPostFiles(id, files)
+        }
+        return ChannelPage(rows, order.size >= PAGE_SIZE || data.label("prev_post_id").isNotEmpty())
+    }
+}
+
+internal data class ChannelPostFiles(val id: String, val files: List<ChannelFile>)
+
+private fun JSONObject.channelFile(post: String?): ChannelFile? {
+    val attachment = toAttachment() ?: return null
+    val type = label("mime_type").substringBefore(';').lowercase()
+    val image = when (type) {
+        "", "application/octet-stream" -> attachment.name.substringAfterLast('.', "").lowercase() in
+            setOf("png", "jpg", "jpeg", "gif", "bmp", "webp", "heic", "heif", "avif")
+        else -> type.startsWith("image/") && type != "image/svg+xml"
+    }
+    return ChannelFile(attachment, image, post)
 }

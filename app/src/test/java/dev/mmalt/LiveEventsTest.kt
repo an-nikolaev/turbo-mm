@@ -1,6 +1,9 @@
 package dev.mmalt
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.flow
@@ -14,6 +17,57 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LiveEventsTest {
+    @Test fun routeLossSuspendsSocketAndHandoverRestartsImmediately() = runTest {
+        val path = MutableStateFlow<Long?>(null)
+        var starts = 0
+        var stops = 0
+        val events = mutableListOf<LiveEvent>()
+        val job = backgroundScope.launch {
+            flow<LiveEvent> {
+                starts++
+                try { emit(LiveEvent.Ready); awaitCancellation() } finally { stops++ }
+            }.onRoutes(path).collect { events += it }
+        }
+        runCurrent()
+        assertEquals(0, starts)
+        path.value = 1
+        runCurrent()
+        path.value = 2
+        runCurrent()
+        assertEquals(2, starts)
+        assertEquals(1, stops)
+        path.value = null
+        runCurrent()
+        advanceTimeBy(120_000)
+        assertEquals(2, starts)
+        assertEquals(2, stops)
+        assertEquals(LiveEvent.Route(false), events.last())
+        path.value = 2
+        runCurrent()
+        assertEquals(3, starts)
+        assertEquals(LiveEvent.Ready, events.last())
+        job.cancel()
+        runCurrent()
+        assertEquals(3, stops)
+    }
+
+    @Test fun pollingSleepsUntilARouteReturnsEvenWhenWebSocketIsBlocked() = runTest {
+        val db = TestChats()
+        val stream = MutableSharedFlow<LiveEvent>()
+        var reads = 0
+        db.remote = { reads++; db.saved }
+        val reader = ChatController(backgroundScope, db.source, db, {}, StandardTestDispatcher(testScheduler), stream)
+        reader.resume()
+        runCurrent()
+        stream.emit(LiveEvent.Route(false))
+        advanceTimeBy(180_000)
+        assertEquals(1, reads)
+        stream.emit(LiveEvent.Route(true))
+        runCurrent()
+        assertEquals(2, reads)
+        reader.stop()
+    }
+
     @Test fun membershipEventsUseExactTypesAndIgnoreTextImitations() {
         fun event(type: String, kind: String = "posted") = liveEvent(
             """{"event":"$kind","data":{"post":{"channel_id":"${"c".repeat(26)}","id":"${"p".repeat(26)}",

@@ -21,6 +21,8 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import okio.ForwardingSource
 import okio.buffer
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -192,6 +194,64 @@ class AttachmentUiTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test fun editUploadIsolatedFromDraftAndRemovedFilesNeverReachPatch() = runBlocking<Unit> {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val user = "u".repeat(26)
+        val channel = "c".repeat(26)
+        val id = "p".repeat(26)
+        val old = Attachment("f".repeat(26), "old.pdf")
+        val post = ChatPost(id, channel, user, "caption", 5)
+        val directory = Directory(listOf(ChatChannel(channel, ChannelKind.Public, "Room", 5)), user)
+        val reader = AttachmentReader(scope, context, client, "test-only") {}
+        val cache = object : FeatureCache {
+            override suspend fun read(key: String): String? = null
+            override suspend fun write(key: String, data: String) {}
+            override suspend fun remove(key: String) {}
+        }
+        val composer = MessageComposer(scope, cache, MessageSender { _, _, _ -> error("Unexpected send") }, {})
+        val target = MessageTarget(channel)
+        val draft = compose.runOnIdle { composer.open(target) }
+        var result: ChatPost? = null
+        val api = MattermostEdits("fake") { request ->
+            val attached = if (request.method == "PUT") {
+                val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+                assertEquals(setOf(file.id), body.receiptFiles())
+                file
+            } else old
+            JSONObject().put("id", id).put("channel_id", channel).put("user_id", user)
+                .put("message", post.text).put("create_at", 5).put("file_ids", JSONArray().put(attached.id))
+                .put("metadata", JSONObject().put("files", JSONArray().put(attached.toJson()))).toString()
+        }
+        val editor = PostEditor(scope, api, Dispatchers.IO, {}, reader, savedFiles = { result = it }) { _, _ ->
+            fail("Unexpected text-only edit")
+        }
+        try {
+            compose.setContent { MaterialTheme { EditPostDialog(editor, directory) } }
+            compose.waitUntil(5000) { !draft.value.loading }
+            compose.runOnIdle { composer.edit(target, "not part of the edit"); editor.open(post, user) }
+            compose.waitUntil(5000) { editor.state.value?.original != null }
+            compose.onNodeWithTag("attach").assertIsEnabled()
+            compose.onNodeWithTag("edit-save").assertIsNotEnabled()
+            compose.onNodeWithTag("detach-${old.id}").performClick()
+            reader.view(file, {}) { _, temp ->
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.attachments", temp, file.name)
+                compose.runOnIdle {
+                    assertTrue(reader.addToEdit(id, listOf(uri), editor))
+                    editor.confirm()
+                    assertFalse(editor.state.value!!.busy)
+                }
+                compose.waitUntil(5000) { editor.state.value?.files == listOf(file) && reader.pending.value.isEmpty() }
+            }
+            compose.onNodeWithTag("edit-save").assertIsEnabled().performClick()
+            compose.waitUntil(5000) { editor.state.value == null }
+            compose.runOnIdle {
+                assertEquals(listOf(file), result?.files)
+                assertEquals("not part of the edit", draft.value.text)
+                assertTrue(draft.value.files.isEmpty())
+            }
+        } finally { scope.cancel() }
     }
 
     @Test fun providerUploadIsScopedToThreadAndCanBeRemovedWithoutSending() = runBlocking<Unit> {

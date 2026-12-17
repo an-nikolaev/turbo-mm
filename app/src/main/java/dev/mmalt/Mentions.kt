@@ -137,7 +137,7 @@ internal class MentionsReader(
     private var firstId: String? = null
     private var firstPage = emptyList<String>()
     private val hidden = mutableSetOf<String>()
-    private val edits = mutableMapOf<String, String>()
+    private val edits = mutableMapOf<String, Pair<String, ChatPost?>>()
 
     fun updateDirectory(directory: Directory) {
         if (this.directory.selfId != directory.selfId) {
@@ -162,11 +162,11 @@ internal class MentionsReader(
         current = current.copy(hits = current.hits.filterNot { it.post.id == id || it.post.rootId == id })
     }
 
-    fun updateText(channel: String, id: String, text: String) {
-        if (current.sync.refreshing || local?.isActive == true) edits[id] = text
+    fun updateText(channel: String, id: String, text: String, attachments: ChatPost? = null) {
+        if (current.sync.refreshing || local?.isActive == true) edits[id] = text to (attachments ?: edits[id]?.second)
         current = current.copy(hits = current.hits.mapNotNull { hit ->
             val post = hit.post
-            if (post.id == id && post.channelId == channel) keys?.hit(post.copy(text = text, edited = true, linkPreview = null))
+            if (post.id == id && post.channelId == channel) keys?.hit(post.applyEdit(text, attachments))
             else hit
         })
     }
@@ -182,8 +182,8 @@ internal class MentionsReader(
     private fun visible(hits: List<MentionHit>, rules: MentionKeys) = hits.mapNotNull { hit ->
         val post = hit.post
         if (post.channelId !in allowed || post.id in hidden || post.rootId in hidden) return@mapNotNull null
-        val text = edits[post.id] ?: return@mapNotNull hit
-        rules.hit(post.copy(text = text, edited = true, linkPreview = null))
+        val (text, attachments) = edits[post.id] ?: return@mapNotNull hit
+        rules.hit(post.applyEdit(text, attachments))
     }
 
     private fun showRecent(snapshot: Directory) {

@@ -10,6 +10,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.currentCoroutineContext
@@ -71,7 +73,7 @@ internal fun BrowseChannels(
 @Composable
 internal fun ChannelDetails(panel: ChannelPanel.Info, manager: ChannelManager, directory: Directory) {
     val channel = directory.channels.firstOrNull { it.id == panel.id } ?: return
-    val team = channel.teamId.ifEmpty { null } ?: manager.team
+    val team = channel.teamId.takeIf { it.isNotEmpty() }
     val ui = LocalStrings.current
     val people = LocalPeople.current
     val follow = LocalChatLink.current
@@ -80,6 +82,7 @@ internal fun ChannelDetails(panel: ChannelPanel.Info, manager: ChannelManager, d
         return
     }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val library = remember(channel.id, team) { ChannelLibraryState() }
     val labels = listOf(ui.channelText("Участники", "Members"), ui.channelText("Закрепы", "Pinned"),
         ui.channelText("Файлы", "Files")) + if (channel.hasDescription) listOf(ui.channelText("О чате", "About")) else emptyList()
     PrimaryTabRow(tab) {
@@ -90,21 +93,7 @@ internal fun ChannelDetails(panel: ChannelPanel.Info, manager: ChannelManager, d
         }
     }
     when (tab) {
-        0 -> ChannelPages<ChannelPerson>(manager, ui.noResults, { it.id }, { members(panel.id, it) }) { row ->
-            Row(Modifier.fillMaxWidth().clickable(enabled = people != null) {
-                manager.close()
-                people?.profile(row.id, row.title)
-            }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                PersonAvatar(row.id, row.title, 36.dp)
-                Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                    val name = if (row.id == directory.selfId) ui.you else row.title
-                    Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (name != "@${row.username}") Text("@${row.username}", maxLines = 1,
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                CopyMemberName(row)
-            }
-        }
+        0 -> ChannelMembers(channel, directory.selfId, manager)
         1 -> ChannelPages<ChatPost>(manager, ui.channelText("Нет закреплённых сообщений", "No pinned messages"),
             { it.id }, { pins(panel.id) }) { row ->
             val name = row.authorOverride.ifBlank {
@@ -120,11 +109,104 @@ internal fun ChannelDetails(panel: ChannelPanel.Info, manager: ChannelManager, d
             }
             HorizontalDivider()
         }
-        2 -> ChannelPages<Attachment>(manager, ui.channelText("В чате нет файлов", "No files in this chat"),
-            { it.id }, { files(panel.id, team, it) }) { file ->
-            Box(Modifier.padding(horizontal = 12.dp)) { AttachmentList(listOf(file)) }
-        }
+        2 -> ChannelLibrary(channel.id, team, manager, library)
         3 -> if (channel.hasDescription) ChannelAbout(channel, manager)
+    }
+}
+
+@Composable
+private fun ChannelMembers(channel: ChatChannel, self: String, manager: ChannelManager) {
+    val ui = LocalStrings.current
+    val people = LocalPeople.current
+    var inviting by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var confirm by remember(channel.title, channel.slug, channel.kind, self) { mutableStateOf<ChannelPerson?>(null) }
+    val invite = inviting && channel.hasDescription
+    val term = query.trim().removePrefix("@").trim()
+    val add = ui.channelText("Добавить", "Add")
+    val remove = ui.channelText("Исключить", "Remove")
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        OutlinedTextField(
+            query, { query = it }, singleLine = true, modifier = Modifier.weight(1f).testTag("member-search"),
+            label = { Text(if (invite) ui.channelText("Найти в пространстве", "Search workspace")
+                else ui.channelText("Поиск участников", "Find members"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        )
+        if (channel.hasDescription) TextButton(
+            onClick = { inviting = !invite; query = "" }, enabled = !manager.busy,
+            modifier = Modifier.testTag("invite-mode"),
+        ) { Text(if (invite) ui.cancel else add) }
+    }
+    confirm?.let { person ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text(if (invite) ui.channelText("Добавить в канал?", "Add to channel?")
+                else ui.channelText("Исключить из канала?", "Remove from channel?")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(channel.displayTitle(ui), style = MaterialTheme.typography.titleMedium)
+                    Text(person.title)
+                    if (person.title != "@${person.username}") Text("@${person.username}")
+                    if (invite && channel.kind == ChannelKind.Private) Text(ui.channelText(
+                        "Участник получит доступ к истории закрытого канала.",
+                        "The member will have access to this private channel’s history.",
+                    ))
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirm = null
+                        manager.changeMember(channel, person, invite) {
+                            if (invite) { inviting = false; query = "" }
+                        }
+                    },
+                    enabled = !manager.busy, modifier = Modifier.testTag("confirm-member-change"),
+                ) { Text(if (invite) add else remove, color = if (invite) LocalContentColor.current else MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text(ui.cancel) } },
+        )
+    }
+    if (invite && term.isEmpty()) {
+        Text(ui.channelText("Введите имя или @логин нового участника.", "Enter the new member’s name or @username."),
+            Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    key(term, invite, manager.membershipRevision) {
+        ChannelPages<ChannelPerson>(manager, ui.noResults, { it.id }, { page ->
+            if (term.isEmpty()) members(channel.id, page) else {
+                delay(275)
+                val found = findPeople(channel, term, invite)
+                if (invite) found.copy(rows = found.rows.filterNot { it.id == self }) else found
+            }
+        }) { row ->
+            Row(Modifier.fillMaxWidth().clickable(enabled = people != null && !invite) {
+                manager.close()
+                people?.profile(row.id, row.title)
+            }.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                PersonAvatar(row.id, row.title, 36.dp)
+                Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                    val name = if (row.id == self) ui.you else row.title
+                    Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (name != "@${row.username}") Text("@${row.username}", maxLines = 1,
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (!invite) CopyMemberName(row)
+                if (row.id != self && (invite || channel.canLeave)) {
+                    val verb = if (invite) add else remove
+                    IconButton(
+                        onClick = { confirm = row }, enabled = !manager.busy,
+                        modifier = Modifier.testTag("change-member-${row.id}").semantics {
+                            contentDescription = "$verb @${row.username}"
+                        },
+                    ) {
+                        Text(if (invite) "+" else "−", style = MaterialTheme.typography.headlineSmall,
+                            color = if (invite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        }
     }
 }
 

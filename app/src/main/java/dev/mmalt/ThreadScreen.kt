@@ -2,7 +2,7 @@ package dev.mmalt
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -89,7 +89,7 @@ internal fun ThreadScreen(
                 return@Column
             }
             VisibleRows(followedList, state.entries.size, 0, onVisible)
-            LazyColumn(Modifier.fillMaxSize().testTag("thread-list"), state = followedList) {
+            LatestFirstList("thread-list", followedList, state.entries, { it.post.id }) {
                 items(state.entries, key = { it.post.id }) { row ->
                     ThreadPreview(row, channelName(row.post.channelId), author(row.post)) {
                         onOpen(row.post.channelId, row.post.id)
@@ -130,6 +130,8 @@ internal fun ThreadScreen(
                 positioned = true
             }
             val last = state.replies.lastOrNull()
+            val arrivals = arrivals(list, state.replies, enabled = positioned && state.focusReply == null,
+                lastItem = headers + state.replies.size + pending.size - 1) { it.id }
             if (positioned && state.focusReply == null && !state.refreshing && state.issue == null &&
                 last != null && last.createdAt == state.readThrough) {
                 TrackRead(list, state.rootId, state.replies, headers, state.firstUnreadId, folds, onVisible, onRead)
@@ -170,10 +172,11 @@ internal fun ThreadScreen(
                     items(pending, key = { it.key }) { OutgoingPost(it) }
                 }
                 if (jump) FilledTonalButton(
-                    onClick = { scope.launch { list.scrollToItem(list.layoutInfo.totalItemsCount - 1) } },
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
-                ) { Text(ui.latest) }
+                    onClick = { scope.launch { list.scrollToItem((list.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)) } },
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).testTag("thread-latest"),
+                ) { Text(ui.jumpLabel(arrivals)) }
             }
+            SelectionBar(folds.selection, state.replies, state.root, thread = true)
             if (state.root?.deleted == false && state.channelId != null) MessageInput(state.channelId, state.rootId)
         }
     }
@@ -287,10 +290,24 @@ private fun ThreadPreview(row: ThreadEntry, channel: String, author: String, ope
     val ui = LocalStrings.current
     val post = row.post
     val colors = MaterialTheme.colorScheme
+    val reader = LocalThreadReader.current
+    var menu by remember(post.id, row.activity, row.unread, post.replyCount) { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().testTag("thread-${post.id}").clickable(onClick = open)
+        Modifier.fillMaxWidth().testTag("thread-${post.id}")
+            .combinedClickable(onClick = open, onLongClick = { menu = true })
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
+        if (menu && reader != null) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(
+                text = { Text(ui.channelText("Пометить прочитанным", "Mark as read")) },
+                modifier = Modifier.testTag("thread-mark-read"),
+                onClick = {
+                    menu = false
+                    reader.markRead(row)
+                },
+            )
+            ThreadFollowAction(post) { menu = false }
+        }
         PostAvatar(post, author)
         Column(Modifier.padding(start = 12.dp).weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

@@ -65,6 +65,7 @@ internal fun BottomTabs(selected: MainTab, directory: Directory, onSelect: (Main
                     } else {
                         TabIcon(tab, if (chosen) active else inactive)
                     }
+                    if (tab == MainTab.Profile) UpdateDot("profile-update-dot", Modifier.offset(x = 12.dp, y = (-11).dp))
                 }
             }
         }

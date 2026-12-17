@@ -5,6 +5,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okio.Buffer
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -57,6 +58,137 @@ class MessageEditsTest {
             val api = MattermostEdits("fake") { response("new").put(key, value).toString() }
             assertTrue(key, runCatching { api.save(post, me, "new") }.exceptionOrNull() is IOException)
         }
+    }
+
+    @Test fun attachmentsCanChangeWithoutRetypingCaptionAndLatestFilesAreKept() = runTest {
+        val photo = Attachment("i".repeat(26), "new.png")
+        val old = Attachment(root, "old.pdf")
+        var uploads = 0
+        val api = MattermostEdits("fake") { request ->
+            val result = response("Текст")
+            val files = JSONArray().put(old.toJson())
+            if (request.method == "PUT") {
+                uploads++
+                val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+                assertEquals("Текст", body.getString("message"))
+                assertEquals(listOf(root, photo.id), body.receiptFiles()?.toList())
+                result.getJSONArray("file_ids").put(photo.id)
+                files.put(photo.toJson().put("mime_type", "image/png"))
+            }
+            result.put("metadata", JSONObject().put("files", files)).toString()
+        }
+        var saved: ChatPost? = null
+        val editor = PostEditor(this, api, StandardTestDispatcher(testScheduler), {}, savedFiles = { saved = it }) { _, _ ->
+            fail("Text-only edit")
+        }
+        editor.open(post, me)
+        runCurrent()
+        assertEquals(listOf(old), editor.state.value!!.files)
+        assertFalse(editor.state.value!!.canSave)
+        assertFalse(editor.attach(channel, photo))
+        assertTrue(editor.attach(id, photo))
+        assertTrue(editor.state.value!!.canSave)
+        editor.confirm()
+        runCurrent()
+        assertEquals(1, uploads)
+        assertNull(editor.state.value)
+        val updated = checkNotNull(saved)
+        assertEquals(listOf(photo.id), updated.imageIds)
+        assertEquals(listOf(old), updated.files)
+        assertEquals(1, updated.otherFiles)
+        val local = post.copy(replyCount = 3, following = true, reactions = listOf("heart:$me"))
+        val applied = local.applyEdit(updated.text, updated)
+        assertEquals(local.copy(edited = true, imageIds = listOf(photo.id), files = listOf(old)), applied)
+    }
+
+    @Test fun cannotRemoveTheLastFileFromAnEmptyPostButCanReplaceIt() = runTest {
+        val file = Attachment("d".repeat(26), "doc.txt")
+        var writes = 0
+        val api = MattermostEdits("fake") { request ->
+            if (request.method == "PUT") {
+                writes++
+                val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+                assertEquals("", body.getString("message"))
+                assertEquals(setOf(file.id), body.receiptFiles())
+                response("").put("file_ids", JSONArray().put(file.id))
+                    .put("metadata", JSONObject().put("files", JSONArray().put(file.toJson()))).toString()
+            } else response("").toString()
+        }
+        var result: ChatPost? = null
+        val editor = PostEditor(this, api, StandardTestDispatcher(testScheduler), {}) { value, _ -> result = value }
+        editor.open(post, me)
+        runCurrent()
+        editor.detach(root)
+        assertFalse(editor.state.value!!.canSave)
+        editor.confirm()
+        runCurrent()
+        assertEquals(0, writes)
+        assertTrue(editor.attach(id, file))
+        editor.confirm()
+        runCurrent()
+        assertEquals(1, writes)
+        assertEquals(listOf(file), result?.files)
+    }
+
+    @Test fun fileEditsRejectConflictsAndDoNotResendAnAlreadyConfirmedWrite() = runTest {
+        val edit = EditState(post, me, original = "old", text = "edited", busy = false, originalIds = listOf(root))
+        var writes = 0
+        var remote = response("changed elsewhere")
+        val api = MattermostEdits("fake") { request ->
+            if (request.method == "PUT") {
+                writes++
+                val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+                assertEquals(0, body.getJSONArray("file_ids").length())
+                response("edited").toString() // Old server silently ignored file_ids.
+            } else remote.toString()
+        }
+        assertTrue(runCatching { api.saveFiles(edit) }.exceptionOrNull() is EditConflict)
+        remote = response("old").put("file_ids", JSONArray().put(channel))
+        assertTrue(runCatching { api.saveFiles(edit) }.exceptionOrNull() is EditConflict)
+        assertEquals(0, writes)
+        remote = response("old")
+        assertTrue(runCatching { api.saveFiles(edit) }.exceptionOrNull() is IOException)
+        assertEquals(1, writes)
+        remote = response("edited").put("file_ids", JSONArray())
+        assertEquals(emptyList<Attachment>(), api.saveFiles(edit).files)
+        assertEquals(1, writes)
+    }
+
+    @Test fun redactedFilesAreNeverReplaced() = runTest {
+        val api = MattermostEdits("fake") {
+            response("old").put("metadata", JSONObject().put("redacted_file_count", 1)).toString()
+        }
+        val edit = api.load(EditState(post, me))
+        assertFalse(edit.canAttach)
+        assertTrue(edit.copy(text = "new").canSave)
+        assertFalse(edit.copy(text = "").canSave)
+    }
+
+    @Test fun oldServerThatOnlySavedTextDoesNotReportAttachmentSuccess() = runTest {
+        var remoteText = "old"
+        var textSaved: String? = null
+        var writes = 0
+        val api = MattermostEdits("fake") { request ->
+            if (request.method == "PUT") {
+                writes++
+                remoteText = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8()).getString("message")
+            }
+            response(remoteText).toString()
+        }
+        val editor = PostEditor(this, api, StandardTestDispatcher(testScheduler), {},
+            savedFiles = { fail("File removal ignored by server") }) { _, text -> textSaved = text }
+        editor.open(post, me)
+        runCurrent()
+        editor.detach(root)
+        editor.change("new")
+        editor.confirm()
+        runCurrent()
+        assertEquals("new", textSaved)
+        assertTrue(editor.state.value!!.filesRejected)
+        assertFalse(editor.state.value!!.canSave)
+        editor.confirm()
+        runCurrent()
+        assertEquals(1, writes)
     }
 
     @Test fun retryKeepsTextWithoutResendingAutomaticallyAndExpiresOn401() = runTest {

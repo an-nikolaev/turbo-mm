@@ -288,11 +288,11 @@ internal class ReactionFeed(
         if (mine.size > FEED_LIMIT) mine.remove(mine.keys.first())
     }
 
-    fun updateText(channelId: String, postId: String, text: String) {
+    fun updateText(channelId: String, postId: String, text: String, attachments: ChatPost? = null) {
         val post = mine[postId] ?: current.entries.firstOrNull { it.post.id == postId }?.post ?: return
         if (post.channelId != channelId) return
         changedDuringRequest?.add(postId)
-        val updated = post.copy(text = text, edited = true, linkPreview = null)
+        val updated = post.applyEdit(text, attachments)
         rememberMine(updated)
         publish(current.entries.map { if (it.post.id == postId) it.copy(post = updated) else it })
     }

@@ -168,6 +168,90 @@ class ThreadReaderTest {
         assertEquals(5L, saved.viewedAt)
     }
 
+    @Test fun completeEditedReplyCanAcknowledgeItsExactEditButNotAnUnknownLaterActivity() = runTest {
+        var activity = 10L
+        val edited = JSONObject(detail(5))
+        edited.getJSONObject("posts").getJSONObject(id(5)).put("edit_at", 9L).put("message", "Thanks!")
+        network = { path ->
+            if (path.startsWith("/users/")) membership(6, 1, activity).put("reply_count", 1).toString()
+            else edited.toString()
+        }
+        val reader = reader(tracking)
+        reader.open(channel, root)
+        runCurrent()
+        assertNull(reader.state.value.readThrough)
+        activity = 9L
+        reader.refresh()
+        runCurrent()
+        assertEquals(id(5), reader.state.value.firstUnreadId)
+        reader.read(root)
+        assertTrue(marked.isEmpty())
+        reader.visibleRows(0..0)
+        reader.read(root)
+        runCurrent()
+        assertEquals(listOf(Triple(team, root, 9L)), marked)
+    }
+
+    @Test fun staleCountRequiresOneEditedReplyAndFullHistory() {
+        val entry = ThreadEntry(original.copy(replyCount = 1), activity = 5, unread = 2, viewedAt = 2)
+        val reply = original.copy(id = id(5), edited = true, reply = true, createdAt = 5, rootId = root)
+        assertEquals(2L, entry.readCursor(listOf(reply), true, 9))
+        assertNull(entry.readCursor(listOf(reply), false, 9))
+        assertNull(entry.readCursor(listOf(reply.copy(edited = false)), true, 9))
+        assertNull(entry.copy(post = original.copy(replyCount = 2)).readCursor(listOf(reply), true, 9))
+    }
+
+    @Test fun listActionChecksTheCurrentThreadBeforeMarkingAndPatchesTheOfflineList() = runTest {
+        var latest = 6L
+        network = { path ->
+            if (path.contains("threads?")) JSONObject().put("threads", JSONArray().put(membership(3, 2))).toString()
+            else membership(3, 2, latest).toString()
+        }
+        val reader = reader(tracking)
+        reader.showList(directory)
+        runCurrent()
+        val row = reader.state.value.entries.single()
+        reader.markRead(row)
+        runCurrent()
+        assertTrue(marked.isEmpty())
+        latest = 5L
+        reader.markRead(row)
+        reader.markRead(row)
+        runCurrent()
+        assertEquals(listOf(Triple(team, root, 5L)), marked)
+        assertEquals(0, reader.state.value.entries.single().unread)
+        network = { throw IOException() }
+        reader.showList(directory)
+        runCurrent()
+        assertEquals(0, reader.state.value.entries.single().mentions)
+    }
+
+    @Test fun markReadDuringARefreshDoesNotDropANewThread() = runTest {
+        val response = CompletableDeferred<Unit>()
+        var requests = 0
+        network = { path ->
+            if (path.contains("threads?")) {
+                val number = ++requests
+                if (number == 2) response.await()
+                val entries = JSONArray().put(if (number < 3) membership(3, 2) else membership(5, 0))
+                if (number >= 2) entries.put(membership(0, 1, 9).put("post", raw(id(9))).put("id", id(9)))
+                JSONObject().put("threads", entries).toString()
+            } else membership(3, 2).toString()
+        }
+        val reader = reader(tracking)
+        reader.showList(directory)
+        runCurrent()
+        reader.refresh()
+        runCurrent()
+        reader.markRead(reader.state.value.entries.single())
+        runCurrent()
+        response.complete(Unit)
+        runCurrent()
+        assertEquals(3, requests)
+        assertEquals(listOf(id(9), root), reader.state.value.entries.map { it.post.id })
+        assertEquals(0, reader.state.value.entries.last().unread)
+    }
+
     @Test fun partialViewsRequireContinuousCoverageAndKeepRemainingUnreadAndMentions() = runTest {
         val reader = reader(tracking)
         network = { path ->

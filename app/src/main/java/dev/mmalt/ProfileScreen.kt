@@ -38,7 +38,10 @@ internal fun ProfileScreen(directory: Directory, onSignOut: () -> Unit) {
                         ProfileIdentity(directory, null, null)
                     }
                     HorizontalDivider()
-                    ProfileOption(ui.settingsTitle, "settings", onClick = { settings = true })
+                    val update = LocalUpdates.current?.available
+                    val label = if (update == null) ui.settingsTitle else
+                        ui.settingsTitle + " · " + ui.channelText("обновление $update", "update $update")
+                    ProfileOption(label, "settings", onClick = { settings = true })
                 }
             }
         }
@@ -118,6 +121,7 @@ internal fun ProfileOption(
                 ProvideTextStyle(MaterialTheme.typography.bodyMedium) { details() }
             }
         }
+        if (tag == "settings") UpdateDot("settings-update-dot", Modifier.padding(end = 8.dp))
         Text("›", Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.headlineSmall, color = secondary)
     }
 }

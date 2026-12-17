@@ -170,12 +170,17 @@ private fun ChannelPanelDialog(
                             is ChannelPanel.Folders -> ManageFolders(panel, manager, directory)
                             is ChannelPanel.Info -> {
                                 Column(Modifier.weight(1f).fillMaxWidth()) { ChannelDetails(panel, manager, directory) }
-                                if (channel != null && channel.canLeave) {
+                                if (channel != null) {
                                     HorizontalDivider()
-                                    TextButton(onClick = { manager.requestLeave(channel) }, enabled = !manager.busy,
-                                        modifier = Modifier.fillMaxWidth().testTag("channel-info-leave"),
-                                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
-                                        Text(ui.leaveTitle)
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        ChannelAlertButton(channel, directory.selfId, manager, Modifier.weight(1f))
+                                        if (channel.canLeave) TextButton(
+                                            onClick = { manager.requestLeave(channel) }, enabled = !manager.busy,
+                                            modifier = Modifier.weight(1f).testTag("channel-info-leave"),
+                                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                        ) {
+                                            Text(ui.leaveTitle)
+                                        }
                                     }
                                 }
                             }

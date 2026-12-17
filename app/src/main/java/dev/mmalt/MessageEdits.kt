@@ -1,6 +1,7 @@
 package dev.mmalt
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 
@@ -30,19 +32,77 @@ internal class MattermostEdits(private val token: String, private val execute: s
     suspend fun original(post: ChatPost, self: String): String =
         request(post, self, null).getString("message")
 
+    suspend fun load(edit: EditState): EditState {
+        val row = request(edit.post, edit.self, null)
+        val text = row.getString("message")
+        val ids = row.editFileIds()?.takeUnless {
+            it.isEmpty() && row.isNull("file_ids") && row.optJSONObject("metadata")?.optJSONArray("files") == null &&
+                (edit.post.imageIds.isNotEmpty() || edit.post.files.isNotEmpty() || edit.post.otherFiles > 0)
+        }
+        val known = row.optJSONObject("metadata")?.optJSONArray("files")?.attachments().orEmpty()
+        val files = ids.orEmpty().map { id ->
+            known.firstOrNull { it.id == id } ?: edit.post.files.firstOrNull { it.id == id } ?: Attachment(id, "")
+        }
+        return edit.copy(original = text, text = text, busy = false, originalIds = ids, files = files)
+    }
+
+    // A partial or redacted list cannot safely replace all the attachments on a post.
+    private fun JSONObject.editFileIds(): List<String>? {
+        val metadata = optJSONObject("metadata")
+        if (metadata != null && (metadata.optInt("redacted_file_count") > 0 ||
+                !metadata.isNull("files") && metadata.optJSONArray("files") == null)) return null
+        return receiptFiles()?.toList()
+    }
+
+    suspend fun saveFiles(edit: EditState): ChatPost {
+        val ids = edit.files.map { it.id }
+        require(edit.originalIds != null && ids.size <= MAX_ATTACHMENTS && ids.distinct().size == ids.size &&
+            ids.all(id::matches) && (edit.text.isNotBlank() || ids.isNotEmpty()))
+        // A second device may have attached files since the editor was opened. Also recover
+        // an interrupted response without submitting the same changes a second time.
+        val current = request(edit.post, edit.self, null)
+        val existing = current.editFileIds()
+        val text = current.getString("message")
+        val result = when {
+            existing == ids && text == edit.text -> current
+            existing != edit.originalIds || text != edit.original -> throw EditConflict()
+            else -> request(edit.post, edit.self, edit.text, ids)
+        }
+        // Some servers send IDs without metadata. Older servers may ignore file_ids and
+        // still apply the caption. Confirm the stored post before reporting either state.
+        val metadata = result.optJSONObject("metadata")?.optJSONArray("files")?.attachments().orEmpty()
+        if (result.editFileIds() != ids || ids.any { id -> metadata.none { it.id == id } }) {
+            val checked = request(edit.post, edit.self, null)
+            if (checked.getString("message") == edit.text && checked.editFileIds() != ids) throw EditFilesRejected()
+            return fromResponse(checked, edit, ids)
+        }
+        return fromResponse(result, edit, ids)
+    }
+
+    private fun fromResponse(row: JSONObject, edit: EditState, ids: List<String>): ChatPost {
+        if (row.editFileIds() != ids || row.getString("message") != edit.text) throw EditConflict()
+        val result = row.put("file_ids", JSONArray(ids)).toPost(edit.post.id, edit.post.channelId)
+        val images = ids.filter { it in result.imageIds || it in edit.post.imageIds }
+        val documents = result.files.filterNot { it.id in images }.map { file ->
+            if (file.name.isNotBlank()) file else edit.files.first { it.id == file.id }
+        }
+        return result.copy(imageIds = images, files = documents, otherFiles = documents.size)
+    }
+
     suspend fun save(post: ChatPost, self: String, text: String): String {
         require(text.isNotBlank())
         return request(post, self, text).toPost(post.id, post.channelId).text
     }
 
-    private suspend fun request(post: ChatPost, self: String, text: String?): JSONObject {
+    private suspend fun request(post: ChatPost, self: String, text: String?, files: List<String>? = null): JSONObject {
         require(allowed(post, self))
         val url = "$SERVER/api/v4/posts/${post.id}"
         val request = Request.Builder().header("Authorization", "Bearer $token")
             .header("Accept", "application/json").header("Cache-Control", "no-store")
         if (text == null) request.url(url)
         else request.url("$url/patch").put(
-            JSONObject().put("message", text).toString().toRequestBody("application/json".toMediaType())
+            JSONObject().put("message", text).apply { if (files != null) put("file_ids", JSONArray(files)) }
+                .toString().toRequestBody("application/json".toMediaType())
         )
         val row = JSONObject(execute(request.build()))
         if (row.optString("id") != post.id || row.optString("user_id") != self ||
@@ -55,15 +115,32 @@ internal class MattermostEdits(private val token: String, private val execute: s
     }
 }
 
+internal class EditConflict : IOException()
+internal class EditFilesRejected : IOException()
+
 internal data class EditState(
     val post: ChatPost, val self: String, val original: String? = null, val text: String = "",
     val busy: Boolean = true, val error: Notice? = null,
-)
+    val originalIds: List<String>? = null, val files: List<Attachment> = emptyList(),
+    val conflict: Boolean = false, val filesRejected: Boolean = false,
+) {
+    val filesChanged get() = originalIds != null && files.map { it.id } != originalIds
+    val canAttach get() = !busy && originalIds != null && files.size < MAX_ATTACHMENTS && !conflict
+    val canSave get() = !busy && !conflict && (original == null ||
+        (text.isNotBlank() || files.isNotEmpty()) && (text != original || filesChanged))
+}
+
+// Preserve reactions, subscription state, and thread counts from the destination surface.
+internal fun ChatPost.applyEdit(text: String, attachments: ChatPost?): ChatPost =
+    if (attachments == null) copy(text = text, edited = true, linkPreview = null)
+    else copy(text = text, edited = true, linkPreview = null, caption = attachments.caption,
+        imageIds = attachments.imageIds, files = attachments.files, otherFiles = attachments.otherFiles)
 
 /** The edit belongs to the login, independent of recycled rows and unsent composer drafts. */
 internal class PostEditor(
     private val scope: CoroutineScope, private val api: MattermostEdits, private val io: CoroutineDispatcher,
-    private val expired: () -> Unit, private val saved: (ChatPost, String) -> Unit,
+    private val expired: () -> Unit, val attachments: AttachmentReader? = null,
+    private val savedFiles: ((ChatPost) -> Unit)? = null, private val saved: (ChatPost, String) -> Unit,
 ) {
     private val changes = MutableStateFlow<EditState?>(null)
     val state = changes.asStateFlow()
@@ -72,7 +149,7 @@ internal class PostEditor(
     fun allowed(post: ChatPost, self: String) = api.allowed(post, self)
 
     fun open(post: ChatPost, self: String) {
-        if (!allowed(post, self) || job?.isActive == true) return
+        if (!allowed(post, self) || job?.isActive == true || changes.value != null) return
         submit(EditState(post, self))
     }
 
@@ -81,14 +158,29 @@ internal class PostEditor(
         if (!edit.busy) changes.value = edit.copy(text = text, error = null)
     }
 
+    fun attach(id: String, file: Attachment): Boolean {
+        val edit = changes.value?.takeIf { it.post.id == id && it.canAttach } ?: return false
+        if (edit.files.none { it.id == file.id }) changes.value = edit.copy(files = edit.files + file, error = null)
+        return true
+    }
+
+    fun detach(id: String) {
+        val edit = changes.value ?: return
+        if (!edit.busy) changes.value = edit.copy(files = edit.files.filterNot { it.id == id }, error = null)
+    }
+
     fun close() {
+        val id = changes.value?.post?.id ?: return
+        attachments?.let { reader ->
+            reader.pending.value.filter { it.editId == id }.forEach { reader.remove(it.key) }
+        }
         if (changes.value?.original == null) job?.cancel()
         changes.value = null
     }
 
     fun confirm() {
         val edit = changes.value ?: return
-        if (edit.busy || (edit.original != null && (edit.text.isBlank() || edit.text == edit.original))) return
+        if (!edit.canSave || attachments?.pending?.value?.any { it.editId == edit.post.id } == true) return
         submit(edit.copy(busy = true, error = null))
     }
 
@@ -97,8 +189,11 @@ internal class PostEditor(
         job = scope.launch {
             try {
                 if (edit.original == null) {
-                    val raw = withContext(io) { api.original(edit.post, edit.self) }
-                    changes.value = edit.copy(original = raw, text = raw, busy = false)
+                    changes.value = withContext(io) { api.load(edit) }
+                } else if (edit.filesChanged || edit.text.isBlank()) {
+                    val updated = withContext(io) { api.saveFiles(edit) }
+                    changes.value = null
+                    if (savedFiles != null) savedFiles.invoke(updated) else saved(updated, updated.text)
                 } else {
                     val updated = withContext(io) { api.save(edit.post, edit.self, edit.text) }
                     changes.value = null
@@ -115,7 +210,9 @@ internal class PostEditor(
                         edit.original == null -> Notice.EditLoadFailed
                         else -> Notice.EditFailed
                     }
-                    changes.value = edit.copy(busy = false, error = error)
+                    changes.value = edit.copy(busy = false, error = error,
+                        conflict = e is EditConflict || e is EditFilesRejected, filesRejected = e is EditFilesRejected)
+                    if (e is EditFilesRejected && edit.text != edit.original) saved(edit.post, edit.text)
                 }
             }
         }
@@ -131,13 +228,27 @@ internal fun EditPostDialog(editor: PostEditor, directory: Directory) {
     }
     val loading = edit.original == null
     val saving = edit.busy && !loading
+    val reader = editor.attachments
+    val items = reader?.pending?.collectAsStateWithLifecycle()?.value.orEmpty().filter { it.editId == edit.post.id }
     AlertDialog(
         onDismissRequest = { if (!saving) editor.close() },
-        title = { Text(LocalStrings.current.editMessage) },
+        title = {
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text(LocalStrings.current.editMessage, Modifier.weight(1f))
+                if (reader != null && !loading) key(edit.post.id) {
+                    UploadPicker(edit.canAttach && edit.files.size + items.size < MAX_ATTACHMENTS) {
+                        reader.addToEdit(edit.post.id, it, editor)
+                    }
+                }
+            }
+        },
         text = {
             Column {
                 if (edit.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (!loading) {
+                    if (reader != null) UploadStrip(reader, edit.files, items, saving || edit.conflict, editor::detach) {
+                        reader.uploadEdit(it, editor)
+                    }
                     var focused by remember { mutableStateOf(false) }
                     var field by remember(edit.post.id) {
                         mutableStateOf(TextFieldValue(edit.text, TextRange(edit.text.length)))
@@ -149,25 +260,34 @@ internal fun EditPostDialog(editor: PostEditor, directory: Directory) {
                     var formatting by remember(edit.post.id) { mutableStateOf(false) }
                     // Let long messages scroll inside the field, keeping the tools visible above the IME.
                     OutlinedTextField(
-                        value = field, onValueChange = ::change, readOnly = saving,
+                        value = field, onValueChange = ::change, readOnly = saving || edit.conflict,
                         keyboardOptions = messageKeyboardOptions,
-                        trailingIcon = { FormatToggle(formatting, !saving) { formatting = it } },
+                        trailingIcon = { FormatToggle(formatting, !saving && !edit.conflict) { formatting = it } },
                         modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
                             .testTag("edit-text").onFocusChanged { focused = it.isFocused },
                         minLines = 2, maxLines = 7,
                     )
-                    if (formatting && !saving) FormattingBar(field, ::change)
-                    if (focused && !saving) {
+                    if (formatting && !saving && !edit.conflict) FormattingBar(field, ::change)
+                    if (focused && !saving && !edit.conflict) {
                         EmojiSuggestions(field, ::change)
                         PeopleSuggestions(edit.post.channelId, field, ::change)
                     }
                 }
-                edit.error?.let { Text(it.text(LocalStrings.current), color = MaterialTheme.colorScheme.error) }
+                if (edit.filesRejected) Text(LocalStrings.current.mediaLabel(
+                    "Text saved. The server did not confirm the attachment changes.",
+                    "Текст сохранён. Сервер не подтвердил изменение вложений."), color = MaterialTheme.colorScheme.error)
+                else if (edit.conflict) Text(LocalStrings.current.mediaLabel(
+                    "This message changed. Reopen it to edit the latest version.",
+                    "Сообщение изменилось. Откройте редактор заново."), color = MaterialTheme.colorScheme.error)
+                else edit.error?.let { Text(it.text(LocalStrings.current), color = MaterialTheme.colorScheme.error) }
+                if (!loading && edit.originalIds == null) Text(LocalStrings.current.mediaLabel(
+                    "The file list is incomplete. Only text can be edited.",
+                    "Список вложений неполный. Можно изменить только текст."), style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = {
             TextButton(onClick = editor::confirm, modifier = Modifier.testTag("edit-save"),
-                enabled = !edit.busy && (loading || (edit.text.isNotBlank() && edit.text != edit.original))) {
+                enabled = edit.canSave && items.isEmpty()) {
                 Text(if (loading) LocalStrings.current.retry else LocalStrings.current.save)
             }
         },

@@ -83,10 +83,13 @@ internal class MattermostBookmarks(
         return BookmarkPage(rows.filterNot { it.deleted }, order.length() >= POSTS_PER_PAGE, rows.firstOrNull()?.id, images)
     }
 
-    suspend fun change(user: String, post: String, save: Boolean) {
-        require(bookmarkId.matches(user) && bookmarkId.matches(post))
-        val pref = JSONObject().put("user_id", user).put("category", FLAGGED).put("name", post).put("value", "true")
-        val body = JSONArray().put(pref).toString().toRequestBody("application/json".toMediaType())
+    suspend fun change(user: String, post: String, save: Boolean) = change(user, setOf(post), save)
+
+    suspend fun change(user: String, posts: Set<String>, save: Boolean) {
+        require(bookmarkId.matches(user) && posts.isNotEmpty() && posts.all(bookmarkId::matches))
+        val prefs = JSONArray()
+        for (id in posts) prefs.put(JSONObject().put("user_id", user).put("category", FLAGGED).put("name", id).put("value", "true"))
+        val body = prefs.toString().toRequestBody("application/json".toMediaType())
         val call = if (save) request("preferences").put(body) else request("preferences/delete").post(body)
         if (JSONObject(execute(call.build())).optString("status") != "OK") throw IOException("Bookmark not confirmed")
     }
@@ -129,6 +132,7 @@ internal class BookmarkReader(
     private var paused = false
     private var refreshQueued = false
     private val hiddenDuringPage = mutableSetOf<String>()
+    private val savingPosts = mutableMapOf<String, ChatPost>()
     private val writes = Mutex()
 
     fun updateDirectory(directory: Directory) {
@@ -141,6 +145,7 @@ internal class BookmarkReader(
             page?.cancel()
             user = directory.selfId
             current = BookmarkState()
+            savingPosts.clear()
             reloadOnShow = false
             refreshQueued = false
             if (!paused) refresh()
@@ -248,37 +253,50 @@ internal class BookmarkReader(
 
     fun hidePost(id: String) {
         if (page?.isActive == true) hiddenDuringPage.add(id)
+        savingPosts.remove(id)
         current = current.copy(posts = current.posts.filterNot { it.id == id })
     }
 
-    fun updateText(channelId: String, postId: String, text: String) {
+    fun updateText(channelId: String, postId: String, text: String, attachments: ChatPost? = null) {
+        savingPosts[postId]?.takeIf { it.channelId == channelId }?.let {
+            savingPosts[postId] = it.applyEdit(text, attachments)
+        }
         if (current.posts.none { it.id == postId && it.channelId == channelId }) return
         current = current.copy(posts = current.posts.map {
-            if (it.id == postId && it.channelId == channelId) it.copy(text = text, edited = true, linkPreview = null) else it
+            if (it.id == postId && it.channelId == channelId) it.applyEdit(text, attachments) else it
         })
     }
 
     fun change(post: ChatPost, save: Boolean) {
+        change(listOf(post), save)
+    }
+
+    fun saveAll(posts: List<ChatPost>): Boolean = change(posts.distinctBy { it.id }, true)
+
+    private fun change(posts: List<ChatPost>, save: Boolean): Boolean {
         val owner = user
-        val id = post.id
-        if (!bookmarkId.matches(owner) || !bookmarkId.matches(id) || post.deleted || post.channelId !in allowed ||
-            id in current.pending) return
+        if (!bookmarkId.matches(owner) || posts.isEmpty() || posts.any {
+            !bookmarkId.matches(it.id) || it.deleted || it.channelId !in allowed || it.id in current.pending
+        }) return false
+        val changed = posts.mapTo(linkedSetOf()) { it.id }
+        // Edits and deletions can arrive while a batch PUT is waiting for its acknowledgement.
+        if (save) posts.associateByTo(savingPosts) { it.id }
         // A slow GET started before this write must not undo a confirmed preference change.
         if (current.checking || current.sync.refreshing || current.next != null) refreshQueued = true
         index?.cancel()
         page?.cancel()
-        current = current.copy(pending = current.pending + id, checking = false, sync = current.sync.copy(refreshing = false))
+        current = current.copy(pending = current.pending + changed, checking = false, sync = current.sync.copy(refreshing = false))
         scope.launch {
             try {
-                withContext(io) { api.change(owner, id, save) }
+                withContext(io) { api.change(owner, changed, save) }
                 if (owner != user) return@launch
                 // The next page uses an offset. A confirmed change can move a post across its boundary.
                 if (current.next != null) reloadOnShow = true
-                val ids = current.ids?.let { if (save) it + id else it - id }
-                val removed = if (save || ids != null) current.removed - id else current.removed + id
-                val rows = current.posts.filterNot { it.id == id }
-                current = current.copy(ids = ids, removed = removed, posts = if (save && post.channelId in allowed) {
-                    (rows + post).sortedByDescending { it.createdAt }
+                val ids = current.ids?.let { if (save) it + changed else it - changed }
+                val removed = if (save || ids != null) current.removed - changed else current.removed + changed
+                val rows = current.posts.filterNot { it.id in changed }
+                current = current.copy(ids = ids, removed = removed, posts = if (save) {
+                    (rows + changed.mapNotNull(savingPosts::get).filter { it.channelId in allowed }).sortedByDescending { it.createdAt }
                 } else rows)
                 rememberIds()
                 notices.tryEmit(if (save) Notice.BookmarkAdded else Notice.BookmarkRemoved)
@@ -289,11 +307,13 @@ internal class BookmarkReader(
                 else notices.tryEmit(Notice.BookmarkFailed)
             } finally {
                 if (owner == user) {
-                    current = current.copy(pending = current.pending - id)
+                    savingPosts.keys.removeAll(changed)
+                    current = current.copy(pending = current.pending - changed)
                     if (refreshQueued && current.pending.isEmpty() && !paused) refresh()
                 }
             }
         }
+        return true
     }
 
     private fun rememberIds() {

@@ -93,8 +93,10 @@ internal class ThreadApi(private val http: ChatHttp) {
             throw JSONException("Invalid thread membership")
         }
         if (post.opt("is_following") == false) throw ChatHttpException(404)
+        val original = post.toPost(root, channel)
         return ThreadEntry(
-            post.toPost(root, channel).copy(following = true), response.getLong("last_reply_at"),
+            original.copy(following = true, replyCount = response.optInt("reply_count", original.replyCount)),
+            response.getLong("last_reply_at"),
             response.getInt("unread_replies").coerceAtLeast(0),
             response.optInt("unread_mentions").coerceAtLeast(0), team,
             response.getLong("last_viewed_at").takeIf { it >= 0 } ?: throw JSONException("Invalid read cursor"),
@@ -127,7 +129,10 @@ internal class ThreadApi(private val http: ChatHttp) {
                 if (id == root) continue
                 val reply = post(id)
                 if (reply.rootId != root || reply.id == olderThan?.id) throw JSONException("Unexpected reply")
-                if (!reply.deleted) add(ThreadEntry(reply))
+                if (!reply.deleted) {
+                    val edit = posts.getJSONObject(id).optLong("edit_at")
+                    add(ThreadEntry(reply, activity = maxOf(reply.createdAt, edit)))
+                }
             }
         }.distinctBy { it.post.id }.sortedWith(compareByDescending<ThreadEntry> { it.post.createdAt }.thenByDescending { it.post.id })
         val next = if (data.optBoolean("has_next", replies.size >= size)) replies.lastOrNull()?.post?.id else null
