@@ -11,8 +11,10 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -29,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -36,11 +39,13 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -109,13 +114,42 @@ internal fun PostImages(ids: List<String>) {
         val id = ids.first()
         PhotoTile(id, frame, crop = false) { open(id, it) }
     } else {
-        LazyRow(frame.fillMaxWidth().testTag("photo-strip"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(ids, key = { it }) { id ->
-                PhotoTile(id, Modifier.widthIn(max = 220.dp).fillParentMaxWidth(.48f).height(152.dp)) { open(id, it) }
+        val strip = rememberLazyListState()
+        Box(frame.fillMaxWidth().height(152.dp)) {
+            LazyRow(Modifier.matchParentSize().testTag("photo-strip"), state = strip,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(ids, key = { it }) { id ->
+                    PhotoTile(id, Modifier.widthIn(max = 220.dp).fillParentMaxWidth(.48f).fillMaxHeight()) { open(id, it) }
+                }
             }
+            PhotoStripHints(strip, ids.size)
         }
     }
     opened?.let { MediaViewer(media, it.pages, it.id, it.preview) { opened = null } }
+}
+
+@Composable
+private fun BoxScope.PhotoStripHints(strip: LazyListState, count: Int) {
+    val before = strip.canScrollBackward
+    val after = strip.canScrollForward
+    if (!before && !after) return
+
+    val surface = MaterialTheme.colorScheme.background
+    val ltr = LocalLayoutDirection.current == LayoutDirection.Ltr
+    val (startFade, endFade) = remember(surface, ltr) {
+        val colors = listOf(surface.copy(alpha = .78f), surface.copy(alpha = 0f))
+        val left = Brush.horizontalGradient(colors)
+        val right = Brush.horizontalGradient(colors.reversed())
+        if (ltr) left to right else right to left
+    }
+    val edge = Modifier.width(32.dp).fillMaxHeight()
+    if (before) Spacer(edge.align(Alignment.CenterStart).testTag("photo-strip-start").background(startFade))
+    if (after) Spacer(edge.align(Alignment.CenterEnd).testTag("photo-strip-end").background(endFade))
+    Text(LocalStrings.current.mediaLabel("Photos · $count", "Фото · $count"),
+        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+            .background(Color.Black.copy(alpha = .65f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        color = Color.White, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1)
 }
 
 private data class OpenedImage(val id: String, val pages: List<String>, val preview: Bitmap?)

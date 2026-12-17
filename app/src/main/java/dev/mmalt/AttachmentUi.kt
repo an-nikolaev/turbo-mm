@@ -2,26 +2,35 @@ package dev.mmalt
 
 import android.content.ClipData
 import android.content.Intent
+import android.graphics.Bitmap
 import android.text.format.Formatter
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -140,36 +149,79 @@ internal fun UploadStrip(
     detach: (String) -> Unit, retry: (Long) -> Unit,
 ) {
     if (files.isEmpty() && items.isEmpty()) return
-    val ui = LocalStrings.current
-    val colors = MaterialTheme.colorScheme
-    val card = Modifier.background(colors.surfaceContainerHigh, RoundedCornerShape(14.dp)).padding(start = 10.dp)
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 4.dp).testTag("upload-strip"),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for (file in files) key(file.id) {
-            Row(card, verticalAlignment = Alignment.CenterVertically) {
-                Text(file.name.ifBlank { ui.attachment }, Modifier.widthIn(max = 166.dp), maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                IconButton(enabled = !locked, onClick = { detach(file.id) },
-                    modifier = Modifier.testTag("detach-${file.id}").semantics {
-                        contentDescription = ui.fileLabel("Remove file", "Убрать файл") + " " + file.name
-                    }) { Text("×", style = MaterialTheme.typography.titleLarge) }
-            }
+            UploadTile(reader, file.id, file.name, locked, null, onRemove = { detach(file.id) })
         }
         for (item in items) key(item.key) {
-            Row(card, verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.width(132.dp)) {
-                    Text(item.name.ifBlank { ui.loading }, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall)
-                    if (item.issue == null) ProgressBar(item.progress)
-                    else Text(ui.issueLabel(item.issue), style = MaterialTheme.typography.labelSmall, color = colors.error)
-                }
-                if (item.issue != null) TextButton(onClick = { retry(item.key) },
-                    modifier = Modifier.testTag("retry-upload-${item.key}")) {
-                    Text(if (item.issue == TransferIssue.Metered) ui.fileLabel("Upload", "Отправить") else ui.retry)
-                }
-                IconButton(onClick = { reader.remove(item.key) }, modifier = Modifier.testTag("cancel-upload-${item.key}")
-                    .semantics { contentDescription = ui.cancel + " " + item.name }) {
-                    Text("×", style = MaterialTheme.typography.titleLarge)
-                }
+            UploadTile(reader, "pending-${item.key}", item.name, locked, item,
+                onRemove = { reader.remove(item.key) }, onRetry = { retry(item.key) })
+        }
+    }
+}
+
+@Composable
+private fun UploadTile(
+    reader: AttachmentReader, id: String, name: String, locked: Boolean, item: PendingUpload?,
+    onRemove: () -> Unit, onRetry: () -> Unit = {},
+) {
+    val ui = LocalStrings.current
+    val colors = MaterialTheme.colorScheme
+    val preview = reader.thumbnail(id)
+    val cached = if (preview == null && item == null) LocalMedia.current?.cached(id, MediaSize.Preview) else null
+    val bitmap by produceState<Bitmap?>(cached, preview) { value = preview?.await() ?: cached }
+    val photo = bitmap
+    val issue = item?.issue
+    val active = item != null && name.isNotBlank() && issue == null
+    val request = remember { BringIntoViewRequester() }
+    // A failed tile expands to fit the retry action. Progress alone must not move the strip.
+    LaunchedEffect(active, issue) {
+        if (active || issue != null) {
+            withFrameNanos { }
+            request.bringIntoView()
+        }
+    }
+    val width = when {
+        issue != null -> 160.dp
+        photo != null || name.isBlank() || SearchFileType.Images.accepts(name) -> 68.dp
+        else -> 110.dp
+    }
+    Box(Modifier.size(width, 68.dp).bringIntoViewRequester(request)
+        .clip(RoundedCornerShape(10.dp)).background(colors.surfaceContainerHigh)) {
+        if (item != null && issue != null) {
+            Column(Modifier.fillMaxHeight().padding(start = 8.dp, end = 36.dp).clickable(
+                enabled = !locked, role = Role.Button, onClick = onRetry,
+            ).testTag("retry-upload-${item.key}"), verticalArrangement = Arrangement.Center) {
+                Text(name.ifBlank { ui.attachment }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelSmall)
+                Text(ui.issueLabel(issue), color = colors.error, style = MaterialTheme.typography.labelSmall,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(if (issue == TransferIssue.Metered) ui.fileLabel("Upload", "Отправить") else ui.retry,
+                    color = colors.primary, style = MaterialTheme.typography.labelMedium)
+            }
+        } else if (photo != null) {
+            Image(photo.asImageBitmap(), name.ifBlank { ui.imageAttachment },
+                Modifier.fillMaxSize().testTag("upload-photo-$id"), contentScale = ContentScale.Crop)
+        } else {
+            Text(name.ifBlank { if (item == null) ui.attachment else ui.loading }, Modifier.align(Alignment.BottomStart)
+                .padding(start = 6.dp, end = 6.dp, bottom = 10.dp), maxLines = 2,
+                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+        }
+        if (item != null && issue == null) Box(Modifier.align(Alignment.BottomCenter)
+            .padding(horizontal = 5.dp, vertical = 4.dp).testTag("upload-progress-${item.key}")) {
+            if (active) ProgressBar(item.progress)
+            else LinearProgressIndicator(progress = { 0f }, modifier = Modifier.fillMaxWidth())
+        }
+        val action = if (item == null) ui.fileLabel("Remove file", "Убрать файл") else ui.cancel
+        val tag = if (item == null) "detach-$id" else "cancel-upload-${item.key}"
+        Box(Modifier.align(Alignment.TopEnd).size(40.dp).testTag(tag)
+            .semantics { contentDescription = "$action $name" }
+            .clickable(enabled = !locked, role = Role.Button, onClick = onRemove)
+            .padding(4.dp), contentAlignment = Alignment.TopEnd) {
+            Box(Modifier.size(22.dp).background(Color.Black.copy(alpha = if (locked) .35f else .68f), CircleShape),
+                contentAlignment = Alignment.Center) {
+                Text("×", color = Color.White, style = MaterialTheme.typography.titleMedium)
             }
         }
     }

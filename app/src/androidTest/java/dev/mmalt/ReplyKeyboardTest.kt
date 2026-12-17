@@ -24,14 +24,80 @@ import org.junit.Test
 class ReplyKeyboardTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    private val cache = object : FeatureCache {
+        override suspend fun read(key: String): String? = null
+        override suspend fun write(key: String, data: String) {}
+        override suspend fun remove(key: String) {}
+    }
+
+    @Test fun multilineDraftKeepsLastPostAboveComposer() = resizeDraft(inThread = false)
+
+    @Test fun multilineDraftKeepsLastReplyAboveComposer() = resizeDraft(inThread = true)
+
+    @Test fun multilineDraftKeepsLinkedLastReplyAboveComposer() = resizeDraft(inThread = true, linkToLast = true)
+
+    private fun resizeDraft(inThread: Boolean, linkToLast: Boolean = false) {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val composer = MessageComposer(scope, cache, MessageSender { _, _, _ -> error("Unexpected send") }, {})
+        val room = ChatChannel("room", ChannelKind.Public, "Chat", 1)
+        val directory = Directory(listOf(room), "me", 1)
+        val root = ChatPost("root", room.id, "peer", "Topic", 1)
+        val target = MessageTarget(room.id, if (inThread) root.id else "")
+        val posts = List(40) {
+            ChatPost("p$it", room.id, "peer", "Line $it", 2L + it, reply = inThread, rootId = target.rootId)
+        }
+        val input = compose.onNodeWithTag("message-input")
+        val last = compose.onNodeWithText("Line 39")
+        fun top(node: SemanticsNodeInteraction) = node.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+        fun edit(text: String) {
+            compose.runOnIdle { composer.edit(target, text) }
+            input.assertTextContains(text)
+        }
+        try {
+            compose.setContent {
+                MaterialTheme {
+                    CompositionLocalProvider(LocalComposer provides composer) {
+                        if (inThread) ThreadScreen(
+                            ThreadState(true, room.id, root.id, root, posts, fetchedAt = 100,
+                                focusReply = if (linkToLast) posts.last().id else null),
+                            directory, {}, {}, { _, _ -> }, { _, _ -> }, {},
+                        ) else ChatScreen(
+                            ChatState(directory, room, Timeline(posts.asReversed(), 100)),
+                            {}, {}, {}, {}, {},
+                        )
+                    }
+                }
+            }
+            val draft = compose.runOnIdle { composer.open(target) }
+            compose.waitUntil(5000) { !draft.value.loading }
+            val list = compose.onNodeWithTag(if (inThread) "thread-detail" else "timeline")
+            if (linkToLast) compose.onNodeWithTag("focused-reply").assertIsDisplayed()
+            else if (inThread) list.performScrollToIndex(posts.size + 1)
+            // Grow a draft without focusing the field, e.g. with a hardware keyboard.
+            edit("One")
+            val inputY = top(input)
+            val messageY = top(last)
+            edit("One\nTwo\nThree\nFour")
+            assertTrue(top(input) < inputY)
+            assertEquals(inputY - top(input), messageY - top(last), 3f)
+            compose.onNodeWithTag(if (inThread) "thread-latest" else "latest").assertDoesNotExist()
+            edit("One")
+            assertEquals(messageY, top(last), 3f)
+
+            list.performScrollToIndex(if (inThread) 14 else posts.lastIndex - 12)
+            val history = compose.onNodeWithText("Line 12")
+            val historyY = top(history)
+            edit("One\nTwo\nThree")
+            // History stays anchored to the top in a thread, to the bottom in a channel.
+            assertEquals(if (inThread) 0f else inputY - top(input), historyY - top(history), 3f)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test fun lastReplyFollowsRealSoftKeyboardAndSendDismissesItBeforeServerAck() {
         val scope = CoroutineScope(Dispatchers.Main.immediate)
         val ack = CompletableDeferred<String>()
-        val cache = object : FeatureCache {
-            override suspend fun read(key: String): String? = null
-            override suspend fun write(key: String, data: String) {}
-            override suspend fun remove(key: String) {}
-        }
         val composer = MessageComposer(scope, cache, MessageSender { _, _, _ -> ack.await() }, {})
         val room = ChatChannel("room", ChannelKind.Public, "Тест", 1)
         val root = ChatPost("root", room.id, "peer", "Вопрос", 1)
@@ -68,6 +134,8 @@ class ReplyKeyboardTest {
             compose.waitUntil(5000) { keyboardVisible() && top(input) < inputY - 40 }
             input.performTextInput("Тест")
             compose.waitForIdle()
+            assertEquals(inputY - top(input), messageY - top(last), 4f)
+            input.performTextInput("\nМногострочный\nответ")
             assertEquals(inputY - top(input), messageY - top(last), 4f)
             compose.onNodeWithTag("send-message").performTouchInput { click() }
             compose.waitUntil(5000) { !keyboardVisible() }

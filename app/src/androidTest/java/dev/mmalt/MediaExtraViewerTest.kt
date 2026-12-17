@@ -2,13 +2,16 @@ package dev.mmalt
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -110,6 +113,36 @@ class MediaExtraViewerTest {
         gallery.performTouchInput { doubleClick() }
         gallery.performTouchInput { swipeDown() }
         gallery.assertDoesNotExist()
+    }
+
+    @Test fun carouselHintsTrackHiddenEdgesAndLetTapsReachThePhoto() {
+        val ids = listOf(photo, next, "a".repeat(26), "b".repeat(26), "c".repeat(26))
+        val count = mutableIntStateOf(2)
+        compose.setContent {
+            CompositionLocalProvider(LocalMedia provides media, LocalStrings provides UiStrings.English) {
+                Column(Modifier.safeDrawingPadding().width(280.dp)) { PostImages(ids.take(count.intValue)) }
+            }
+        }
+        val strip = compose.onNodeWithTag("photo-strip")
+        val start = compose.onNodeWithTag("photo-strip-start")
+        val end = compose.onNodeWithTag("photo-strip-end")
+        start.assertDoesNotExist()
+        end.assertDoesNotExist()
+        compose.onNodeWithText("Photos · 2").assertDoesNotExist()
+
+        compose.runOnIdle { count.intValue = ids.size }
+        start.assertDoesNotExist()
+        end.assertIsDisplayed()
+        val total = compose.onNodeWithText("Photos · 5")
+        total.assertIsDisplayed()
+        strip.performScrollToIndex(1)
+        start.assertIsDisplayed()
+        end.assertIsDisplayed()
+        strip.performScrollToIndex(ids.lastIndex)
+        start.assertIsDisplayed()
+        end.assertDoesNotExist()
+        total.performTouchInput { click() }
+        compose.onNodeWithText("5 / 5").assertIsDisplayed()
     }
 
     @Test fun manualModeDoesNotPrefetchAdjacentPages() {

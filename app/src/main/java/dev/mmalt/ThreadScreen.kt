@@ -185,16 +185,20 @@ internal fun ThreadScreen(
 @Composable
 internal fun FollowThreadKeyboard(list: LazyListState, ime: WindowInsets = WindowInsets.ime) {
     val density = LocalDensity.current
-    // Channels are bottom-anchored via reverseLayout. A thread grows from the top, so
-    // move its visible replies by the space the keyboard or multiline composer takes.
+    // Keep the last visible reply above the keyboard, even in history. Without a
+    // keyboard, follow a growing draft only when already at the end of the thread.
     LaunchedEffect(list, ime, density) {
         var previous = 0
-        snapshotFlow { list.layoutInfo.viewportSize.height }.collect { height ->
+        var atEnd = false
+        snapshotFlow { list.layoutInfo.viewportSize.height to list.canScrollForward }.collect { (height, clipped) ->
             val lost = previous - height
             previous = height
-            if (height > 0 && lost > 0 && ime.getBottom(density) > 0 && !list.isScrollInProgress) {
+            if (clipped && height > 0 && lost > 0 && !list.isScrollInProgress &&
+                (atEnd || ime.getBottom(density) > 0)) {
                 list.scrollBy(lost.toFloat())
             }
+            // Growing the viewport clamps the list to the bottom automatically.
+            atEnd = !list.canScrollForward
         }
     }
 }

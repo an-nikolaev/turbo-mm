@@ -4,10 +4,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -99,62 +100,64 @@ private fun MessageEditor(draft: MessageDraft, target: MessageTarget, composer: 
         SendIssue.ScheduleRejected -> ui.scheduleRejected
         null -> if (draft.storageError) ui.draftFailed else null
     }
-    Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 10.dp, vertical = 6.dp)) {
-        TypingIndicator(target)
-        composer.outbox?.let { OutgoingStatus(target, it) }
-        val commands = composer.commands
-        if (commands != null) CommandReply(commands, target)
-        if (focused && !draft.locked && !showEmoji && !retry) {
-            if (command && commands != null && draft.files.isEmpty())
-                CommandSuggestions(commands, target, value, ::change)
-            EmojiSuggestions(value, ::change)
-            PeopleSuggestions(target.channelId, value, ::change)
-        }
-        if (error != null) Text(error, Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.bodySmall, color = colors.error)
-        AttachmentStrip(target, draft, composer)
-        Row(Modifier.fillMaxWidth().weight(1f, fill = false), verticalAlignment = Alignment.Bottom) {
-            AttachmentButton(target, draft, composer)
-            FormatToggle(formatting, !draft.locked && !draft.loading) { formatting = it }
-            Row(
-                Modifier.weight(1f).background(colors.surfaceContainerHigh, RoundedCornerShape(24.dp)),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                BasicTextField(
-                    value = value, onValueChange = ::change,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("message-input")
-                        .acceptMedia(target, composer)
-                        .onFocusChanged { focused = it.isFocused }
-                        .semantics { contentDescription = hint }.padding(start = 16.dp, top = 12.dp, bottom = 12.dp),
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-                    cursorBrush = SolidColor(colors.primary),
-                    keyboardOptions = messageKeyboardOptions,
-                    maxLines = 5, enabled = !draft.loading, readOnly = draft.locked,
-                    decorationBox = { inner ->
-                        Box(contentAlignment = Alignment.CenterStart) {
-                            if (value.text.isEmpty()) Text(hint, color = colors.onSurfaceVariant,
-                                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                            inner()
-                        }
-                    },
-                )
-                IconButton(onClick = { showEmoji = true }, enabled = !draft.locked,
-                    modifier = Modifier.testTag("message-emoji").semantics { contentDescription = ui.addEmoji }) {
-                    val tint = LocalContentColor.current
-                    Canvas(Modifier.size(24.dp)) {
-                        val line = Stroke(1.8.dp.toPx())
-                        drawCircle(tint, 10.dp.toPx(), style = line)
-                        for (x in listOf(8.5f, 15.5f)) drawCircle(tint, 1.3.dp.toPx(), Offset(x.dp.toPx(), 9.dp.toPx()))
-                        drawArc(tint, 20f, 140f, false, Offset(7.dp.toPx(), 7.dp.toPx()),
-                            Size(10.dp.toPx(), 10.dp.toPx()), style = line)
+    Column(Modifier.fillMaxWidth().imePadding()) {
+        HorizontalDivider(color = colors.onSurface.copy(alpha = .10f))
+        // Keep the actions reachable even with attachments and a tall keyboard in landscape.
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false)
+            .verticalScroll(rememberScrollState(), reverseScrolling = true).padding(horizontal = 8.dp)) {
+            TypingIndicator(target)
+            composer.outbox?.let { OutgoingStatus(target, it) }
+            val commands = composer.commands
+            if (commands != null) CommandReply(commands, target)
+            if (focused && !draft.locked && !showEmoji && !retry) {
+                if (command && commands != null && draft.files.isEmpty())
+                    CommandSuggestions(commands, target, value, ::change)
+                EmojiSuggestions(value, ::change)
+                PeopleSuggestions(target.channelId, value, ::change)
+            }
+            if (error != null) Text(error, Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.bodySmall, color = colors.error)
+            AttachmentStrip(target, draft, composer)
+            BasicTextField(
+                value = value, onValueChange = ::change,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("message-input")
+                    .acceptMedia(target, composer)
+                    .onFocusChanged { focused = it.isFocused }
+                    .semantics { contentDescription = hint }.padding(horizontal = 8.dp, vertical = 12.dp),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+                cursorBrush = SolidColor(colors.primary),
+                keyboardOptions = messageKeyboardOptions,
+                maxLines = 5, enabled = !draft.loading, readOnly = draft.locked,
+                decorationBox = { inner ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (value.text.isEmpty()) Text(hint, color = colors.onSurfaceVariant,
+                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        inner()
                     }
+                },
+            )
+        }
+        val formats: @Composable () -> Unit = { FormattingBar(value, ::change) }
+        ComposerTools(formatting && !draft.locked && !draft.loading, formats) { inline ->
+            if (!inline) AttachmentButton(target, draft, composer)
+            FormatToggle(formatting, !draft.locked && !draft.loading) { formatting = it }
+            if (inline) {
+                Box(Modifier.weight(1f)) { formats() }
+            } else IconButton(onClick = { showEmoji = true }, enabled = !draft.locked,
+                modifier = Modifier.testTag("message-emoji").semantics { contentDescription = ui.addEmoji }) {
+                val tint = LocalContentColor.current
+                Canvas(Modifier.size(24.dp)) {
+                    val line = Stroke(1.8.dp.toPx())
+                    drawCircle(tint, 10.dp.toPx(), style = line)
+                    for (x in listOf(8.5f, 15.5f)) drawCircle(tint, 1.3.dp.toPx(), Offset(x.dp.toPx(), 9.dp.toPx()))
+                    drawArc(tint, 20f, 140f, false, Offset(7.dp.toPx(), 7.dp.toPx()),
+                        Size(10.dp.toPx(), 10.dp.toPx()), style = line)
                 }
             }
-            Spacer(Modifier.width(6.dp))
+            if (!inline) Spacer(Modifier.weight(1f))
             val canSchedule = scheduled != null && draft.pendingId == null && !command
             Box(
                 Modifier.size(48.dp).clip(CircleShape)
-                    .background(if (enabled || draft.sending) colors.primary else colors.onSurface.copy(alpha = .12f))
                     .testTag("send-message").semantics {
                         contentDescription = when {
                             draft.sending -> ui.sending
@@ -171,7 +174,9 @@ private fun MessageEditor(draft: MessageDraft, target: MessageTarget, composer: 
                             keyboard?.hide()
                             schedule = true
                         }),
-                    ),
+                    ).padding(4.dp)
+                    .background(if (enabled || draft.sending) colors.primary else colors.onSurface.copy(alpha = .12f),
+                        CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 val tint = if (enabled || draft.sending) colors.onPrimary else colors.onSurface.copy(alpha = .38f)
@@ -190,7 +195,6 @@ private fun MessageEditor(draft: MessageDraft, target: MessageTarget, composer: 
                 }
             }
         }
-        if (formatting && !draft.locked && !draft.loading) FormattingBar(value, ::change)
     }
     if (showEmoji) EmojiPicker(onDismiss = { showEmoji = false }, onPick = { emoji ->
         val prefix = emojiPrefix(value) ?: EmojiPrefix("", value.selection.min, value.selection.max)
@@ -216,4 +220,25 @@ private fun MessageEditor(draft: MessageDraft, target: MessageTarget, composer: 
         confirmButton = { TextButton(onClick = { retry = false; send(true) }) { Text(ui.retry) } },
         dismissButton = { TextButton(onClick = { retry = false }) { Text(ui.cancel) } },
     )
+}
+
+@Composable
+private fun ComposerTools(
+    formatting: Boolean,
+    formats: @Composable () -> Unit,
+    actions: @Composable RowScope.(Boolean) -> Unit,
+) {
+    val row = Modifier.fillMaxWidth().padding(horizontal = 8.dp).testTag("message-actions")
+    if (!formatting) {
+        Row(row, verticalAlignment = Alignment.CenterVertically) { actions(false) }
+        return
+    }
+    // A second toolbar must leave enough room for at least one line of editable text.
+    BoxWithConstraints {
+        val inline = maxHeight < 144.dp
+        Column {
+            Row(row, verticalAlignment = Alignment.CenterVertically) { actions(inline) }
+            if (!inline) formats()
+        }
+    }
 }

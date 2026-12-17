@@ -60,6 +60,11 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.36.0")
+                Text(ui.channelText("Поле ввода занимает всю ширину. Кнопки переехали под текст. Когда вы пишете ответ в несколько строк, последнее сообщение остаётся над полем.",
+                    "The message field now spans the full width, with actions underneath. The latest message stays above the field as you type more lines."))
+                Text(ui.channelText("До отправки фотографии видны в виде миниатюр с прогрессом загрузки. В ленте по краям карусели видно, куда листать и сколько всего фотографий.",
+                    "Photo thumbnails show upload progress before you send. In the conversation, a photo count and faded edges show when there’s more to swipe through."))
                 ReleaseHeading("0.35.0")
                 Text(ui.channelText("Листайте фотографии в сообщении по горизонтали. В галерее коснитесь фото, чтобы убрать кнопки, или смахните вниз для выхода.",
                     "Swipe through photos within a message. Tap a photo in the viewer to hide controls or swipe down to close."))

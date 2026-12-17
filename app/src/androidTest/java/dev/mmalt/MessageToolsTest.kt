@@ -75,8 +75,8 @@ class MessageToolsTest {
             compose.setContent {
                 MaterialTheme {
                     CompositionLocalProvider(LocalComposer provides composer) {
-                        // Only 140 dp remain above the keyboard in this layout.
-                        Box(Modifier.height(140.dp).consumeWindowInsets(WindowInsets.ime)) {
+                        // On a short landscape screen the header can leave only 90 dp above the IME.
+                        Box(Modifier.height(if (root.isEmpty()) 90.dp else 220.dp).consumeWindowInsets(WindowInsets.ime)) {
                             MessageInput(channel, root)
                         }
                     }

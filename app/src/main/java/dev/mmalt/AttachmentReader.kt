@@ -2,12 +2,18 @@ package dev.mmalt
 
 import android.content.ContentResolver
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.ConnectivityManager
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
+import android.util.LruCache
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -58,6 +64,8 @@ internal class AttachmentReader(
     val pending = uploads.asStateFlow()
     private val jobs = mutableMapOf<Long, Job>()
     private val order = Semaphore(1)
+    private val decoders = Semaphore(2)
+    private val thumbnails = UploadThumbnails()
     private var lastKey = 0L
     // A previous process may have died with an external viewer open.
     private val prepared = scope.async(Dispatchers.IO) {
@@ -83,7 +91,31 @@ internal class AttachmentReader(
 
     fun remove(key: Long) {
         jobs.remove(key)?.cancel()
+        thumbnails.remove("pending-$key")?.cancel()
         uploads.update { rows -> rows.filterNot { it.key == key } }
+    }
+
+    fun thumbnail(id: String) = thumbnails.get(id)
+
+    // Decode independently of the serial upload queue. Never persist a picker URI in a draft.
+    private fun thumbnail(item: PendingUpload) {
+        thumbnails.put("pending-${item.key}", scope.async(Dispatchers.IO) {
+            decoders.withPermit {
+                try {
+                    currentCoroutineContext().ensureActive()
+                    val resolver = app.contentResolver
+                    val (name, size) = describe(item.uri)
+                    currentCoroutineContext().ensureActive()
+                    if (!SearchFileType.Images.accepts(name, resolver.getType(item.uri).orEmpty())) return@withPermit null
+                    checkTraffic(size, item.issue == TransferIssue.Metered)
+                    currentCoroutineContext().ensureActive()
+                    resolver.uploadPreview(item.uri)
+                } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    null // A missing preview must never block the actual upload.
+                }
+            }
+        })
     }
 
     private fun change(key: Long, update: (PendingUpload) -> PendingUpload) {
@@ -112,6 +144,7 @@ internal class AttachmentReader(
             count + pending.size + uris.size > MAX_ATTACHMENTS) return false
         for (uri in uris) {
             val item = PendingUpload(++lastKey, target, uri, editId = editId)
+            thumbnail(item)
             uploads.update { it + item }
             start(item.key)
         }
@@ -134,6 +167,7 @@ internal class AttachmentReader(
     private fun transfer(item: PendingUpload, attach: suspend (Attachment) -> Boolean) {
         val key = item.key
         if (jobs[key]?.isActive == true) return
+        if (item.issue == TransferIssue.Metered) thumbnail(item)
         change(key) { it.copy(issue = null, progress = TransferProgress()) }
         jobs[key] = scope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -143,6 +177,7 @@ internal class AttachmentReader(
                     val result = item.confirmed ?: send(item).also { file -> change(key) { it.copy(confirmed = file) } }
                     currentCoroutineContext().ensureActive()
                     if (!attach(result)) throw IOException("Draft unavailable")
+                    thumbnails.attached(key, result.id)
                     uploads.update { rows -> rows.filterNot { it.key == key } }
                 }
             } catch (error: Exception) {
@@ -244,4 +279,32 @@ internal class AttachmentReader(
             partials(context).deleteRecursively()
         }
     }
+}
+
+internal class UploadThumbnails : LruCache<String, Deferred<Bitmap?>>(MAX_ATTACHMENTS) {
+    override fun entryRemoved(evicted: Boolean, key: String, oldValue: Deferred<Bitmap?>, newValue: Deferred<Bitmap?>?) {
+        // Eviction and a metered retry retire the old decode. Explicit removal also powers the handoff below.
+        if (evicted || newValue != null && newValue !== oldValue) oldValue.cancel()
+    }
+
+    fun attached(key: Long, id: String) {
+        remove("pending-$key")?.let { put(id, it) }
+    }
+}
+
+private suspend fun ContentResolver.uploadPreview(uri: Uri): Bitmap? {
+    if (Build.VERSION.SDK_INT >= 28) {
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(this, uri)) { decoder, info, _ ->
+            val edge = maxOf(info.size.width, info.size.height)
+            require(edge in 1..65536)
+            decoder.setTargetSampleSize((edge + 191) / 192)
+        }
+    }
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+    if (options.outWidth !in 1..65536 || options.outHeight !in 1..65536) return null
+    options.inJustDecodeBounds = false
+    options.inSampleSize = MediaSize.Avatar.sample(options.outWidth, options.outHeight)
+    currentCoroutineContext().ensureActive()
+    return openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
 }

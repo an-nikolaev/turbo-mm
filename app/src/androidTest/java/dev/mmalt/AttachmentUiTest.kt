@@ -275,7 +275,15 @@ class AttachmentUiTest {
                 }
             }
             compose.waitUntil(5000) { !draft.value.loading && !chat.value.loading }
-            compose.onNodeWithTag("attach").assertIsDisplayed()
+            fun bounds(tag: String) = compose.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val field = bounds("message-input")
+            val actions = bounds("message-actions")
+            assertTrue(field.bottom <= actions.top)
+            assertTrue(field.width >= actions.width * .9f)
+            val buttons = listOf("attach", "format-toggle", "message-emoji", "send-message").map(::bounds)
+            for (button in buttons) assertTrue(actions.contains(button.center))
+            assertTrue(buttons.zipWithNext().all { (left, right) -> left.right <= right.left })
+            assertTrue(buttons.last().center.x > actions.left + actions.width * .85f)
             compose.onNodeWithTag("send-message").assertIsNotEnabled()
             lateinit var local: File
             reader.view(file, {}) { _, temp ->
