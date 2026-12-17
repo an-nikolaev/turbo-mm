@@ -251,10 +251,24 @@ class SearchNavigationTest {
             compose.onNodeWithTag("tab-search").performClick()
             for (index in 30..31) {
                 val row = compose.onNodeWithTag("search-result-${posts[index].id}")
-                row.assertIsDisplayed().performClick()
-                compose.waitUntil(5000) { reader.state.value.selected?.id == channel }
-                compose.onNodeWithTag("chat-back").assertIsDisplayed()
-                compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+                row.assertIsDisplayed()
+                // Exercise both a settled visit and an immediate return while opening the result.
+                val interrupt = index == 31
+                if (interrupt) compose.mainClock.autoAdvance = false
+                try {
+                    row.performClick()
+                    if (interrupt) compose.mainClock.advanceTimeBy(64)
+                    compose.waitUntil(5000) { reader.state.value.selected?.id == channel }
+                    compose.onNodeWithTag("chat-back").assertIsDisplayed()
+                    row.assertDoesNotExist()
+                    compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+                    if (interrupt) compose.mainClock.advanceTimeBy(64)
+                    compose.onNodeWithTag("chat-back").assertDoesNotExist()
+                    compose.onNodeWithTag("tab-search").assertIsSelected()
+                    row.assertExists()
+                } finally {
+                    compose.mainClock.autoAdvance = true
+                }
                 row.assertIsDisplayed()
                 field.assertTextContains("Synthetic")
                 assertEquals(30, search.position.first)

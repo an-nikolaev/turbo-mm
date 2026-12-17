@@ -3,6 +3,7 @@ package dev.mmalt
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.room.Room
@@ -124,6 +125,37 @@ class HomeNavigationTest {
             shown("thread-back")
             compose.runOnIdle { assertTrue(reader.features!!.threads.state.value.focusReply == reply.id) }
             back()
+            shown("tab-chats").assertIsSelected()
+
+            // Interrupt each transition before it finishes. Only the current screen may handle Back.
+            val channel = shown("channel-${room.id}")
+            val chatBack = compose.onNodeWithTag("chat-back")
+            val threadBack = compose.onNodeWithTag("thread-back")
+            compose.mainClock.autoAdvance = false
+            try {
+                channel.performClick()
+                compose.mainClock.advanceTimeBy(32)
+                compose.waitUntil(5000) { reader.state.value.displayed.posts.any { it.id == unread.id } }
+                compose.mainClock.advanceTimeBy(48)
+                channel.assertDoesNotExist()
+                chatBack.assertExists()
+                compose.onNodeWithTag("message-body-${unread.id}")
+                    .performSemanticsAction(SemanticsActions.OnClick) { click -> assertTrue(click()) }
+                compose.mainClock.advanceTimeBy(48)
+                threadBack.assertExists()
+                chatBack.assertDoesNotExist()
+                back()
+                compose.mainClock.advanceTimeBy(48)
+                threadBack.assertDoesNotExist()
+                chatBack.assertExists()
+                back()
+                compose.mainClock.advanceTimeBy(48)
+                chatBack.assertDoesNotExist()
+                channel.assertExists()
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
+            channel.assertIsDisplayed()
             shown("tab-chats").assertIsSelected()
         } finally {
             withContext(Dispatchers.Main.immediate) { reader.stop() }

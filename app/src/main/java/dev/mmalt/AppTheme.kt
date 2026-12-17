@@ -55,7 +55,11 @@ internal enum class ThemeMode(val title: (UiStrings) -> String) {
     System(UiStrings::systemTheme), Light(UiStrings::light), Dark(UiStrings::dark),
 }
 
-internal data class Appearance(val mode: ThemeMode = ThemeMode.System, val navyList: Boolean = true) {
+internal data class Appearance(
+    val mode: ThemeMode = ThemeMode.System,
+    val navyList: Boolean = true,
+    val navigationAnimations: Boolean = true,
+) {
     fun colors(channelList: Boolean, systemDark: Boolean) = when {
         channelList && navyList -> Navy
         mode == ThemeMode.Dark || mode == ThemeMode.System && systemDark -> Night
@@ -128,6 +132,7 @@ internal class ThemePreferences(private val store: SharedPreferences? = null) {
     var appearance by mutableStateOf(Appearance(
         ThemeMode.entries.find { it.name == store?.getString("mode", null) } ?: ThemeMode.System,
         store?.getBoolean("navyList", true) ?: true,
+        store?.getBoolean("navigationAnimations", true) ?: true,
     ))
         private set
 
@@ -136,6 +141,7 @@ internal class ThemePreferences(private val store: SharedPreferences? = null) {
         store?.edit {
             putString("mode", value.mode.name)
             putBoolean("navyList", value.navyList)
+            putBoolean("navigationAnimations", value.navigationAnimations)
         }
     }
 }

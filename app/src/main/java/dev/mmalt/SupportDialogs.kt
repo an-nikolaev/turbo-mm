@@ -60,6 +60,11 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.42.0")
+                Text(ui.channelText("Короткий сдвиг показывает, когда вы открываете чат, тред или раздел и когда возвращаетесь. Между вкладками плавно перемещается индикатор.",
+                    "A short slide shows when you open a chat, thread or section and when you go back. The indicator moves between tabs."))
+                Text(ui.channelText("Отключить переходы можно в настройках в разделе «Интерфейс».",
+                    "Turn off navigation animations under Appearance in Settings."))
                 ReleaseHeading("0.41.0")
                 Text(ui.channelText("Нажмите скрепку и выберите «Фото», «Видео» или «Файл». Можно выбрать несколько вложений сразу, в том числе при редактировании.",
                     "Tap the paperclip and choose Photo, Video or File. Select several attachments at once, even when editing."))

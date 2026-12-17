@@ -1,5 +1,7 @@
 package dev.mmalt
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -11,13 +13,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -25,6 +30,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
 internal enum class MainTab { Chats, Search, Mentions, Bookmarks, Profile }
@@ -41,10 +47,25 @@ internal fun BottomTabs(selected: MainTab, directory: Directory, onSelect: (Main
     val active = if (dark) Color(0xFF92AFFF) else colors.primary
     val marker = if (dark) Color(0xFF346EE5) else colors.primary
     val inactive = colors.onBackground.copy(alpha = .56f)
+    val target = selected.ordinal.toFloat()
+    val position = if (navigationAnimationsEnabled()) {
+        animateFloatAsState(target, tween(100), label = "Selected tab")
+    } else null
     MaterialTheme(colorScheme = colors) {
         Row(Modifier.fillMaxWidth().height(52.dp).testTag("bottom-tabs").selectableGroup()
-            .background(surface).drawBehind {
-                drawLine(colors.onBackground.copy(alpha = .12f), Offset.Zero, Offset(size.width, 0f), 2f)
+            .background(surface).drawWithCache {
+                val cell = size.width / MainTab.entries.size
+                val inset = 4.dp.toPx()
+                val outline = RoundedCornerShape(bottomStart = 4.dp, bottomEnd = 4.dp).createOutline(
+                    Size((cell - 2 * inset).coerceAtLeast(0f), inset), layoutDirection, this,
+                )
+                onDrawBehind {
+                    drawLine(colors.onBackground.copy(alpha = .12f), Offset.Zero, Offset(size.width, 0f), 2f)
+                    // Only invalidate drawing while the indicator moves. Selection already follows the tap.
+                    val start = (position?.value ?: target) * cell
+                    val left = if (layoutDirection == LayoutDirection.Rtl) size.width - cell - start else start
+                    translate(left = left + inset) { drawOutline(outline, marker) }
+                }
             }) {
             for (tab in MainTab.entries) {
                 val chosen = selected == tab
@@ -58,8 +79,6 @@ internal fun BottomTabs(selected: MainTab, directory: Directory, onSelect: (Main
                 Box(Modifier.weight(1f).fillMaxHeight().testTag("tab-${tab.name.lowercase()}")
                     .selectable(chosen, role = Role.Tab) { onSelect(tab) }
                     .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-                    if (chosen) Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 4.dp)
-                        .height(4.dp).background(marker, RoundedCornerShape(bottomStart = 4.dp, bottomEnd = 4.dp)))
                     if (tab == MainTab.Profile && threadIdPattern.matches(directory.selfId)) {
                         ProfileTabAvatar(directory)
                     } else {

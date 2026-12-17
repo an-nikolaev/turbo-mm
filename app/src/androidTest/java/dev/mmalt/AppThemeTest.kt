@@ -156,18 +156,21 @@ class AppThemeTest {
             compose.onNodeWithTag("navy-list").assertIsOn().performClick()
             compose.onNode(hasText("Светлая") and isSelectable()).performClick().assertIsSelected()
             compose.onNodeWithText("Готово").performClick()
+            val transitions = compose.onNodeWithTag("navigation-animations")
+            transitions.performScrollTo().assertTextContains("Анимации переходов").assertIsOn().performClick().assertIsOff()
             compose.onNodeWithTag("animate-emoji").assertIsOn().performClick().assertIsOff()
             compose.onNodeWithTag("settings-back").performClick()
             compose.onNodeWithTag("filter").assertTextContains("Нов")
             compose.runOnIdle {
                 preferences = ThemePreferences(storage)
-                assertEquals(Appearance(ThemeMode.Light, false), preferences.appearance)
+                assertEquals(Appearance(ThemeMode.Light, false, navigationAnimations = false), preferences.appearance)
             }
             openTheme()
             compose.onNode(hasText("Светлая") and isSelectable()).assertIsSelected()
             compose.onNode(hasText("Тёмная") and isSelectable()).performClick().assertIsSelected()
             compose.onNodeWithTag("navy-list").assertIsOff().performClick()
             compose.onNodeWithText("Готово").performClick()
+            transitions.performScrollTo().assertIsOff().performClick().assertIsOn()
             compose.onNodeWithTag("animate-emoji").assertIsOff()
             compose.runOnIdle { assertEquals(Appearance(ThemeMode.Dark, true), ThemePreferences(storage).appearance) }
         } finally {

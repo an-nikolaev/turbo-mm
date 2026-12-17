@@ -57,6 +57,14 @@ internal fun SettingsPage(onSignOut: () -> Unit, dismiss: () -> Unit) {
                             Text(ui.channelText("Анимация эмодзи", "Animate emoji"), Modifier.weight(1f))
                             Switch(prefs.animatedEmoji, onCheckedChange = null)
                         }
+                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("navigation-animations")
+                            .toggleable(prefs.appearance.navigationAnimations, role = Role.Switch) {
+                                prefs.update(prefs.appearance.copy(navigationAnimations = it))
+                            }
+                            .padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(ui.channelText("Анимации переходов", "Navigation animations"), Modifier.weight(1f))
+                            Switch(prefs.appearance.navigationAnimations, onCheckedChange = null)
+                        }
                         GroupTitle(ui.chats)
                         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("show-unread-counts")
                             .toggleable(prefs.showUnreadCounts, role = Role.Switch, onValueChange = prefs::setUnreadCounts)

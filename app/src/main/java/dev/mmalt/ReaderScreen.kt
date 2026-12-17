@@ -62,6 +62,17 @@ internal fun ReaderScreen(reader: ChatController, state: ChatState, signOut: () 
         tab = destination
     }
     val selected = state.selected?.id
+    val motion = remember(reader) { ReaderMotion() }
+    fun destination(channel: String?, detail: ThreadState): ReaderPage = when {
+        detail.visible -> detail.rootId?.let { ReaderPage.Thread(it) } ?: ReaderPage.Section(HomeShortcut.Threads)
+        channel != null -> ReaderPage.Chat(channel)
+        showDrafts -> ReaderPage.Section(HomeShortcut.Drafts)
+        showFeed && feed != null -> ReaderPage.Section(HomeShortcut.Reactions)
+        else -> extra?.let { ReaderPage.Section(it) } ?: ReaderPage.Tab(tab)
+    }
+    fun returning() {
+        motion.returningTo(destination(reader.state.value.selected?.id, threads.state.value))
+    }
     val counted = remember(folders, state.directory.channels) { folders.forList(state.directory) }
     val rawBadges = remember(counted.badges, state.pendingReads) {
         if (state.pendingReads.isEmpty()) counted.badges else counted.badges - state.pendingReads.keys
@@ -148,7 +159,7 @@ internal fun ReaderScreen(reader: ChatController, state: ChatState, signOut: () 
             reader.open(channel)
         }
         val drafts = rememberDrafts(state.directory)
-        TabLayout(hasTabs && atRoot, tab, state.directory, ::selectTab) {
+        TabLayout(hasTabs && atRoot, tab, state.directory, ::selectTab, motion, destination(selected, thread)) {
             val chat = if (!active) Modifier.clearAndSetSemantics {} else Modifier
             // Keep scroll positions, selection and the local filter under the discussion.
             Box(chat.layout { measurable, constraints ->
@@ -158,7 +169,10 @@ internal fun ReaderScreen(reader: ChatController, state: ChatState, signOut: () 
                 CompositionLocalProvider(LocalAnimatedEmoji provides (active && LocalAnimatedEmoji.current),
                     LocalPreviewsVisible provides active) {
                     ChatScreen(
-                        state, reader::open, { if (!links.back(reader)) reader.back() },
+                        state, reader::open, {
+                            if (!links.back(reader)) reader.back()
+                            returning()
+                        },
                         reader::refresh, reader::loadOlder, signOut, reader::visibleHistory,
                         sidebar = visibleFolders, onToggleFolder = features.sidebar::toggle,
                         workspace = workspace, onWorkspace = { features.workspaces?.select(it) },
@@ -206,50 +220,52 @@ internal fun ReaderScreen(reader: ChatController, state: ChatState, signOut: () 
                     }
                 }
             }
-        }
-        if (draftScreen) DraftsScreen(drafts, state.directory, scheduledTab,
-            onTab = { scheduledTab = it }, onBack = { showDrafts = false },
-            onOpen = { target ->
-                val channel = state.directory.channels.firstOrNull { it.id == target.channelId }
-                if (channel == null) Toast.makeText(context, ui.noChannel, Toast.LENGTH_SHORT).show()
-                else if (target.rootId.isEmpty()) reader.open(channel)
-                else threads.open(channel.id, target.rootId)
-            })
-        if (feedScreen) ReactionFeedScreen(feed, state.directory, onBack = { showFeed = false },
-            onOpen = { openResult(it, feed.fetchedAt(it.id)) }, teamId = workspace.selected)
-        if (state.selected == null && !thread.visible) extra?.let { screen ->
-            tabStates.SaveableStateProvider(screen.tag) {
-                when (screen) {
-                    HomeShortcut.CatchUp -> CatchUpScreen(reader, state.directory, visibleFolders, workspace.selected,
-                        ::closeExtra, reader::open)
-                    HomeShortcut.Activity -> ActivityScreen(reader, state.directory, workspace.selected,
-                        ::closeExtra, ::openResult) { threads.open(it.channelId, it.id) }
-                    else -> Unit
+            if (draftScreen) DraftsScreen(drafts, state.directory, scheduledTab,
+                onTab = { scheduledTab = it }, onBack = { showDrafts = false },
+                onOpen = { target ->
+                    val channel = state.directory.channels.firstOrNull { it.id == target.channelId }
+                    if (channel == null) Toast.makeText(context, ui.noChannel, Toast.LENGTH_SHORT).show()
+                    else if (target.rootId.isEmpty()) reader.open(channel)
+                    else threads.open(channel.id, target.rootId)
+                })
+            if (feedScreen) ReactionFeedScreen(feed, state.directory, onBack = { showFeed = false },
+                onOpen = { openResult(it, feed.fetchedAt(it.id)) }, teamId = workspace.selected)
+            if (state.selected == null && !thread.visible) extra?.let { screen ->
+                tabStates.SaveableStateProvider(screen.tag) {
+                    when (screen) {
+                        HomeShortcut.CatchUp -> CatchUpScreen(reader, state.directory, visibleFolders, workspace.selected,
+                            ::closeExtra, reader::open)
+                        HomeShortcut.Activity -> ActivityScreen(reader, state.directory, workspace.selected,
+                            ::closeExtra, ::openResult) { threads.open(it.channelId, it.id) }
+                        else -> Unit
+                    }
                 }
             }
-        }
-        reader.editor?.let { editor -> AppTheme(active = false) { EditPostDialog(editor, state.directory) } }
-        if (thread.visible) AppTheme {
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()) {
-                ThreadScreen(
-                    thread, state.directory,
-                    onBack = back@{
-                        if (links.back(reader)) return@back
-                        if (tab == MainTab.Chats && extra == null && !showFeed && !showDrafts &&
-                            thread.rootId != null && thread.focusReply == null && state.selected == null)
-                            threads.showList(state.directory, workspace.selected)
-                        else threads.close()
-                    },
-                    onRefresh = threads::refresh, onOpen = threads::open,
-                    onOriginal = { channel, id ->
-                        val snapshot = thread
-                        snapshot.root?.takeIf { it.channelId == channel && it.id == id }?.let {
-                            threads.close()
-                            reader.original(it, snapshot.names, snapshot.fetchedAt)
-                        }
-                    },
-                    onMore = threads::loadMore, onVisible = threads::visibleRows, onRead = threads::read,
-                )
+            reader.editor?.let { editor -> AppTheme(active = false) { EditPostDialog(editor, state.directory) } }
+            if (thread.visible) AppTheme {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()) {
+                    ThreadScreen(
+                        thread, state.directory,
+                        onBack = {
+                            if (!links.back(reader)) {
+                                if (tab == MainTab.Chats && extra == null && !showFeed && !showDrafts &&
+                                    thread.rootId != null && thread.focusReply == null && state.selected == null)
+                                    threads.showList(state.directory, workspace.selected)
+                                else threads.close()
+                            }
+                            returning()
+                        },
+                        onRefresh = threads::refresh, onOpen = threads::open,
+                        onOriginal = { channel, id ->
+                            val snapshot = thread
+                            snapshot.root?.takeIf { it.channelId == channel && it.id == id }?.let {
+                                threads.close()
+                                reader.original(it, snapshot.names, snapshot.fetchedAt)
+                            }
+                        },
+                        onMore = threads::loadMore, onVisible = threads::visibleRows, onRead = threads::read,
+                    )
+                }
             }
         }
     }
@@ -257,12 +273,14 @@ internal fun ReaderScreen(reader: ChatController, state: ChatState, signOut: () 
 
 @Composable
 private fun TabLayout(
-    visible: Boolean, tab: MainTab, directory: Directory, select: (MainTab) -> Unit, content: @Composable () -> Unit,
+    visible: Boolean, tab: MainTab, directory: Directory, select: (MainTab) -> Unit,
+    motion: ReaderMotion, page: ReaderPage, content: @Composable () -> Unit,
 ) {
     // Keep the chat subtree at the same composition location when opening a conversation.
     Column(Modifier.fillMaxSize().then(if (visible) Modifier.imePadding() else Modifier)) {
         val bottom = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)
-        Box(Modifier.weight(1f).fillMaxWidth().then(if (visible) Modifier.consumeWindowInsets(bottom) else Modifier)) {
+        val viewport = Modifier.weight(1f).fillMaxWidth().then(if (visible) Modifier.consumeWindowInsets(bottom) else Modifier)
+        Box(with(motion) { viewport.animatePage(page) }) {
             content()
         }
         if (visible) AppTheme(active = false) {
