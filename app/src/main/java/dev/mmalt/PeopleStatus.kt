@@ -1,0 +1,88 @@
+package dev.mmalt
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+// Recheck on resume because the phone may have been asleep at the expiry instant.
+@Composable
+private fun currentStatus(status: UserStatus?): UserStatus? {
+    val until = status?.until ?: return status
+    var active by remember(until) { mutableStateOf(status.active(Instant.now())) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, until) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val remaining = until.toEpochMilli() - System.currentTimeMillis()
+            active = remaining > 0
+            if (active) {
+                delay(remaining)
+                active = false
+            }
+        }
+    }
+    return status.takeIf { active }
+}
+
+@Composable
+internal fun StatusEmoji(name: String, size: Dp) = key(name) {
+    val custom = LocalCustomEmoji.current[name]
+    val glyph by produceState<String?>(null) {
+        value = if (name.any { it.code > 127 }) name else withContext(Dispatchers.Default) { EmojiCatalog.label(name) }
+    }
+    EmojiGlyph(name, glyph.orEmpty(), custom, size)
+}
+
+@Composable
+internal fun UserStatusIcon(id: String, muted: Boolean = false, post: Boolean = false) {
+    val people = LocalPeople.current ?: return
+    if (!threadIdPattern.matches(id)) return
+    val slot = remember(people, id) { people.slot(id) }
+    DisposableEffect(people, slot) {
+        people.observe(id, slot, custom = true)
+        onDispose { people.release(slot, custom = true) }
+    }
+    if (post && slot.bot) {
+        BotBadge()
+        return
+    }
+    val status = currentStatus(slot.custom) ?: return
+    Box(Modifier.padding(start = 5.dp).widthIn(max = 26.dp).testTag("custom-status-$id")
+        .then(if (muted) Modifier.alpha(.55f) else Modifier)
+        .semantics { contentDescription = status.text.ifBlank { status.emoji } }) {
+        StatusEmoji(status.emoji, 16.dp)
+    }
+}
+
+@Composable
+internal fun ProfileStatus(value: UserStatus?) {
+    val status = currentStatus(value) ?: return
+    val ui = LocalStrings.current
+    Row(Modifier.testTag("profile-status"), horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.widthIn(max = 96.dp)) { StatusEmoji(status.emoji, 22.dp) }
+        if (status.text.isNotEmpty()) Text(status.text, style = MaterialTheme.typography.bodyLarge)
+    }
+    status.until?.let { until ->
+        val date = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", ui.locale).withZone(ZoneId.systemDefault()).format(until)
+        Text(ui.peopleText("Until $date", "До $date"), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}

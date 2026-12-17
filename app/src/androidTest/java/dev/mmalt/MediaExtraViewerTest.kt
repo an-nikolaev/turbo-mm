@@ -1,0 +1,178 @@
+package dev.mmalt
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+
+class MediaExtraViewerTest {
+    @get:Rule val compose = createComposeRule()
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val photo = "x".repeat(26)
+    private val next = "y".repeat(26)
+    private val clip = "v".repeat(26)
+    private val requests = CopyOnWriteArrayList<String>()
+    private val gif by lazy { instrumentation.context.assets.open("preview.gif").use { it.readBytes() } }
+    private val video by lazy { instrumentation.context.assets.open("preview.mp4").use { it.readBytes() } }
+    private val client = OkHttpClient.Builder().addInterceptor { chain ->
+        val request = chain.request()
+        val path = request.url.encodedPath
+        requests += path
+        check(request.url.toString() == SERVER + path && request.header("Authorization") == "Bearer fake")
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+            .code(200).message("Synthetic").body((if (path.endsWith(clip)) video else gif).toResponseBody()).build()
+    }.build()
+    private val media = ChatMedia(context, client, "fake") { error("No session expected") }
+
+    @Before fun before() = runBlocking<Unit> { media.configure(MediaPolicy(), clear = true) }
+    @After fun after() {
+        runBlocking { media.configure(MediaPolicy(), clear = true) }
+        media.close()
+    }
+
+    @Test fun aTapStartsTheCurrentGifOnlyAndSwipeSelectsAnotherMessage() {
+        compose.setContent {
+            CompositionLocalProvider(LocalMedia provides media, LocalStrings provides UiStrings.English,
+                LocalGallery provides { listOf(photo, next) }) {
+                Column(Modifier.safeDrawingPadding()) { PostImages(listOf(photo)) }
+            }
+        }
+        compose.waitUntil(5000) { media.cached(photo, MediaSize.Preview) != null }
+        assertEquals(listOf("/api/v4/files/$photo/preview"), requests.toList())
+        compose.onNodeWithTag("playing-gif").assertDoesNotExist()
+        compose.onNodeWithTag("media-preview").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("playing-gif").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("1 / 2").assertIsDisplayed()
+        val first = media.cached(photo, MediaSize.Original)
+        assertNotNull(first)
+        compose.waitUntil(5000) { media.cached(next, MediaSize.Preview) != null }
+        assertFalse(requests.contains("/api/v4/files/$next"))
+        compose.onNodeWithTag("gallery").performTouchInput { swipeLeft() }
+        compose.waitUntil(5000) { media.cached(next, MediaSize.Original) != null }
+        compose.onNodeWithText("2 / 2").assertIsDisplayed()
+        compose.onNodeWithTag("gallery").performTouchInput { swipeRight() }
+        compose.onNodeWithText("1 / 2").assertIsDisplayed()
+        assertSame(first, media.cached(photo, MediaSize.Original))
+        assertEquals(listOf("/api/v4/files/$photo/preview", "/api/v4/files/$photo",
+            "/api/v4/files/$next/preview", "/api/v4/files/$next").sorted(), requests.sorted())
+        compose.onNodeWithText("Close").performClick()
+        compose.onNodeWithTag("media-viewer").assertDoesNotExist()
+    }
+
+    @Test fun manualModeDoesNotPrefetchAdjacentPages() {
+        runBlocking { media.configure(MediaPolicy(preload = Preload.Manual)) }
+        compose.setContent {
+            CompositionLocalProvider(LocalMedia provides media, LocalGallery provides { listOf(photo, next) }) {
+                Column(Modifier.safeDrawingPadding()) { PostImages(listOf(photo)) }
+            }
+        }
+        compose.onNodeWithTag("media-preview").performClick()
+        compose.waitUntil(5000) { media.cached(photo, MediaSize.Original) != null }
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        assertEquals(listOf("/api/v4/files/$photo"), requests.toList())
+    }
+
+    @Test fun manualPreviewsUseDiskWithoutNetworkAndSettingsSurviveRestart() = runBlocking<Unit> {
+        assertNotNull(media.load(photo, MediaSize.Preview))
+        val manual = MediaPolicy(16, Preload.Manual, confirmMetered = true)
+        media.configure(manual)
+        val reopened = ChatMedia(context, client, "fake") {}
+        try {
+            assertEquals(manual, reopened.settings())
+            assertFalse(reopened.canWarmChats())
+            requests.clear()
+            assertNotNull(reopened.load(photo, MediaSize.Preview, automatic = true))
+            assertNull(reopened.load(next, MediaSize.Preview, automatic = true))
+            reopened.configure(manual, clear = true)
+            assertNull(reopened.load(photo, MediaSize.Preview, automatic = true))
+            assertTrue(requests.isEmpty())
+            assertNotNull(reopened.load(next, MediaSize.Original))
+            assertEquals(listOf("/api/v4/files/$next"), requests.toList())
+        } finally {
+            reopened.close()
+        }
+    }
+
+    @Test fun tapOnServerCardUsesOriginalHttpDestinationExactlyOnce() {
+        val clicks = mutableListOf<String>()
+        val browser = object : UriHandler { override fun openUri(uri: String) { clicks += uri } }
+        val card = JSONObject().put("url", "https://example.org/record").put("title", "Report").toString()
+        compose.setContent {
+            CompositionLocalProvider(LocalUriHandler provides browser) {
+                Column(Modifier.safeDrawingPadding()) { LinkPreviewCard(card) }
+            }
+        }
+        compose.onNodeWithTag("link-preview").assertTextContains("example.org")
+        assertTrue(clicks.isEmpty())
+        compose.onNodeWithTag("link-preview").performClick()
+        assertEquals(listOf("https://example.org/record"), clicks)
+    }
+
+    @Test fun localH264VideoOpensInPlayerAfterExplicitDownload() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val transfer = AttachmentReader(scope, context, client, "fake") { error("No session expected") }
+        try {
+            compose.setContent {
+                MaterialTheme {
+                    CompositionLocalProvider(LocalAttachments provides transfer, LocalStrings provides UiStrings.English) {
+                        Column(Modifier.safeDrawingPadding()) { AttachmentList(listOf(Attachment(clip, "clip.mp4"))) }
+                    }
+                }
+            }
+            compose.onNodeWithTag("play-video").assertDoesNotExist()
+            assertTrue(requests.isEmpty())
+            compose.onNodeWithTag("file-$clip").performClick()
+            compose.waitUntil(5000) { compose.onAllNodesWithTag("play-video").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("play-video").performClick()
+            // "video-ready" requires VIDEO_RENDERING_START and a nonzero playback position.
+            compose.waitUntil(12000) { compose.onAllNodesWithTag("video-ready").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("video-player").assertIsDisplayed()
+            compose.onNodeWithTag("video-external").assertDoesNotExist()
+            assertEquals(listOf("/api/v4/files/$clip"), requests.toList())
+            compose.onNodeWithText("Close").performClick()
+            compose.onNodeWithTag("play-video").assertIsDisplayed()
+            compose.onNodeWithText("Close").performClick()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun corruptLocalVideoOffersExternalPlaybackWithoutOpeningAnotherAppAutomatically() {
+        val file = File.createTempFile("broken", ".mp4", context.cacheDir)
+        var launches = 0
+        try {
+            file.writeBytes(video.copyOf(20))
+            compose.setContent {
+                MaterialTheme { VideoPlayer(file, openExternal = { launches++ }) {} }
+            }
+            compose.waitUntil(15000) { compose.onAllNodesWithTag("video-external").fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(0, launches)
+            compose.onNodeWithTag("video-external").assertIsDisplayed().performClick()
+            compose.runOnIdle { assertEquals(1, launches) }
+        } finally { file.delete() }
+    }
+}

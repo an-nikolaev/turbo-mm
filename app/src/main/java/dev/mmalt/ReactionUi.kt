@@ -1,0 +1,197 @@
+package dev.mmalt
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal val LocalReactions = staticCompositionLocalOf<ReactionReader?> { null }
+internal val LocalReactionUser = compositionLocalOf { "" }
+
+@Composable
+private fun emojiCatalog(): EmojiCatalog? {
+    val catalog by produceState<EmojiCatalog?>(null) {
+        value = withContext(Dispatchers.Default) { EmojiCatalog }
+    }
+    return catalog
+}
+
+@Composable
+internal fun EmojiPicker(onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    EmojiSelection(LocalStrings.current.emoji, onDismiss) { onPick(it.unicode) }
+}
+
+@Composable
+internal fun QuickReactionBar(post: ChatPost, choose: () -> Unit, close: () -> Unit) {
+    val ui = LocalStrings.current
+    val reader = LocalReactions.current ?: return
+    val user = LocalReactionUser.current
+    if (user.isBlank() || post.deleted || post.system) return
+    val names by reader.frequent.names.collectAsState()
+    val changes by reader.state.collectAsState()
+    val writes = changes[post.id].orEmpty()
+    val current = post.withReactions(writes)
+    val catalog = emojiCatalog()
+    val custom = LocalCustomEmoji.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        names.forEach { name ->
+            val mine = "$name:$user" in current
+            val label = catalog?.label(name) ?: quickEmoji.firstOrNull { it.name == name }?.unicode ?: ":$name:"
+            Surface(
+                onClick = { reader.toggle(post, user, name); close() },
+                enabled = writes["$name:$user"]?.pending != true,
+                shape = RoundedCornerShape(14.dp),
+                color = if (mine) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("frequent-$name")
+                    .semantics { selected = mine; contentDescription = name },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    EmojiGlyph(name, label, custom[name], 25.dp)
+                }
+            }
+        }
+        FilledTonalIconButton(onClick = choose, modifier = Modifier.weight(1f).testTag("message-react")
+            .semantics { contentDescription = ui.allReactions }) {
+            Text("＋", fontSize = 23.sp)
+        }
+    }
+}
+
+@Composable
+internal fun ReactionPicker(post: ChatPost, onDismiss: () -> Unit) {
+    val reader = LocalReactions.current
+    val user = LocalReactionUser.current
+    EmojiSelection(LocalStrings.current.chooseReaction, onDismiss) {
+        reader?.toggle(post, user, it.name)
+        onDismiss()
+    }
+}
+
+@Composable
+internal fun EmojiSelection(title: String, onDismiss: () -> Unit, onPick: (EmojiChoice) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val filtered = emojiResults(query)
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+            Column(Modifier.fillMaxWidth().heightIn(max = 510.dp).padding(horizontal = 12.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = onDismiss) { Text(LocalStrings.current.close) }
+                }
+                OutlinedTextField(query, { query = it }, singleLine = true,
+                    placeholder = { Text(LocalStrings.current.emojiQuery) },
+                    modifier = Modifier.fillMaxWidth().testTag("emoji-search"))
+                if (query.isBlank()) Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    quickEmoji.forEach { item -> EmojiButton(item, Modifier.weight(1f), "quick", onPick) }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                when {
+                    filtered == null -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 20.dp))
+                    filtered.isEmpty() -> Text(LocalStrings.current.noEmoji, Modifier.padding(16.dp))
+                    else -> key(query) {
+                        LazyVerticalGrid(GridCells.Adaptive(46.dp), Modifier.weight(1f).testTag("emoji-grid"),
+                            contentPadding = PaddingValues(bottom = 12.dp)) {
+                            items(filtered, key = { it.name }) { item -> EmojiButton(item, Modifier, "emoji", onPick) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmojiButton(emoji: EmojiChoice, modifier: Modifier, tag: String, onPick: (EmojiChoice) -> Unit) {
+    Box(modifier.heightIn(min = 48.dp).testTag("$tag-${emoji.name}")
+        .semantics { contentDescription = emoji.name }.clickable { onPick(emoji) },
+        contentAlignment = Alignment.Center) {
+        EmojiGlyph(emoji.name, emoji.unicode, emoji.customId, 26.dp)
+    }
+}
+
+@Composable
+internal fun PostReactions(post: ChatPost) {
+    val ui = LocalStrings.current
+    if (post.system || post.deleted) return
+    val reader = LocalReactions.current ?: return
+    val user = LocalReactionUser.current
+    val updates by reader.state.collectAsState()
+    val writes = updates[post.id].orEmpty()
+    if (post.reactions.isEmpty() && writes.isEmpty()) return
+    if (writes.isNotEmpty()) LaunchedEffect(post.reactions, writes) { reader.reconcile(post) }
+    val keys = remember(post.reactions, writes) { post.withReactions(writes) }
+    val counts = remember(keys) { keys.groupingBy { it.substringBefore(':') }.eachCount() }
+    val catalog = emojiCatalog()
+    val custom = LocalCustomEmoji.current
+    var choosing by remember(post.id) { mutableStateOf(false) }
+    var inspecting by remember(post.id) { mutableStateOf<String?>(null) }
+    if (choosing) ReactionPicker(post) { choosing = false }
+    inspecting?.let { name ->
+        if (counts.isEmpty()) LaunchedEffect(Unit) { inspecting = null }
+        else ReactorDialog(name, keys, counts, catalog, user, { inspecting = it }, { inspecting = null })
+    }
+    if (counts.isNotEmpty() || writes.values.any { it.pending }) {
+        val colors = MaterialTheme.colorScheme
+        FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            for ((name, count) in counts) {
+                val key = "$name:$user"
+                val mine = key in keys
+                val label = catalog?.label(name) ?: quickEmoji.firstOrNull { it.name == name }?.unicode ?: ":$name:"
+                Surface(modifier = Modifier.minimumInteractiveComponentSize(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (mine) colors.primaryContainer else colors.surfaceContainerHigh,
+                    contentColor = if (mine) colors.onPrimaryContainer else colors.onSurface) {
+                    Row(Modifier.testTag("reaction-${post.id}-$name").semantics {
+                        selected = mine
+                        contentDescription = "$name, $count" + if (mine) ui.yourReaction else ""
+                    }.combinedClickable(
+                        role = Role.Button,
+                        onLongClickLabel = ui.channelText("Кто отреагировал", "See who reacted"),
+                        onLongClick = { inspecting = name },
+                        onClick = {
+                            if (user.isNotBlank() && writes[key]?.pending != true) reader.toggle(post, user, name)
+                        },
+                    ).padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        val id = custom[name]
+                        val image = emojiImage(id)
+                        if (image == null || id == null) Text("$label $count", style = MaterialTheme.typography.bodyMedium)
+                        else {
+                            MessageEmoji(id, image, Modifier.size(20.dp).testTag("custom-emoji-$name"))
+                            Text(" $count", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+            if (user.isNotBlank()) Surface(onClick = { choosing = true }, shape = RoundedCornerShape(12.dp),
+                color = colors.surfaceContainerHigh, modifier = Modifier.testTag("add-reaction-${post.id}")
+                    .semantics { contentDescription = ui.addReaction }) {
+                Text("＋", Modifier.padding(horizontal = 9.dp, vertical = 5.dp), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+    if (writes.values.any { it.failed }) {
+        Text(ui.reactionFailed, Modifier.testTag("reaction-error-${post.id}")
+            .clickable { reader.dismissFailure(post) }.padding(vertical = 6.dp),
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+    }
+}

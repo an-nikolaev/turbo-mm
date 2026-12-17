@@ -1,0 +1,176 @@
+package dev.mmalt
+
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Request
+import okhttp3.Response
+import okio.BufferedSource
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.IOException
+import java.time.LocalTime
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+// No message bodies, profile names, search terms or credentials are needed in the baseline.
+internal data class BackgroundUnread(
+    val channelId: String,
+    val lastViewedAt: Long,
+    val direct: Long,
+    val mentions: Long,
+    val lastUpdateAt: Long = 0,
+    val muted: Boolean = false,
+) {
+    init {
+        require(threadIdPattern.matches(channelId) && lastViewedAt >= 0 && lastUpdateAt >= 0)
+        require(direct >= 0 && mentions >= 0 && (direct == 0L || mentions == 0L))
+    }
+}
+
+internal data class BackgroundDelta(val direct: Long = 0, val mentions: Long = 0)
+
+internal data class NotificationOptions(
+    val direct: Boolean = true,
+    val mentions: Boolean = true,
+    val quiet: Boolean = false,
+    val start: Int = 22 * 60,
+    val end: Int = 8 * 60,
+) {
+    init {
+        require(direct || mentions)
+        require(start in 0..1439 && end in 0..1439 && start != end)
+    }
+
+    fun silent(now: LocalTime = LocalTime.now()): Boolean {
+        if (!quiet) return false
+        val minute = now.hour * 60 + now.minute
+        return if (start < end) minute in start until end else minute >= start || minute < end
+    }
+
+    fun accepts(row: BackgroundUnread) =
+        !row.muted && ((direct && row.direct > 0) || (mentions && row.mentions > 0))
+}
+
+internal data class BackgroundNotice(val delta: BackgroundDelta, val target: BackgroundUnread?)
+
+internal fun backgroundDelta(previous: List<BackgroundUnread>?, current: List<BackgroundUnread>): BackgroundDelta =
+    backgroundNotice(previous, current, NotificationOptions()).delta
+
+internal fun backgroundNotice(
+    previous: List<BackgroundUnread>?, current: List<BackgroundUnread>, options: NotificationOptions,
+): BackgroundNotice {
+    if (previous == null) return BackgroundNotice(BackgroundDelta(), null)
+    val before = previous.associateBy { it.channelId }
+    var direct = 0L
+    var mentions = 0L
+    var target: BackgroundUnread? = null
+    for (row in current.distinctBy { it.channelId }) {
+        if (!options.accepts(row)) continue
+        val old = before[row.channelId]
+        if (old != null && row.lastViewedAt < old.lastViewedAt) continue // Marked unread manually.
+        // Only reset the comparison after the prior snapshot's unread messages were viewed.
+        // A partial read can change last_viewed_at without delivering any new messages.
+        val fresh = old == null || (row.lastViewedAt > old.lastViewedAt &&
+            old.lastUpdateAt > 0 && row.lastViewedAt >= old.lastUpdateAt)
+        val prior = if (old == null || fresh) 0L else old.direct + old.mentions
+        if (row.direct + row.mentions <= prior) continue
+        direct += (row.direct - prior).coerceAtLeast(0)
+        mentions += (row.mentions - prior).coerceAtLeast(0)
+        if (target == null || row.lastUpdateAt > target.lastUpdateAt) {
+            // Restrict the tap lookup to this delivery. Older, still-unread @names
+            // must not match a new keyword-only alert. Keep the actual snapshot intact.
+            target = when {
+                row.mentions == 0L || old == null -> row
+                old.mentions > 0 && old.lastUpdateAt <= old.lastViewedAt ->
+                    row.copy(lastViewedAt = maxOf(row.lastViewedAt, row.lastUpdateAt))
+                else -> row.copy(lastViewedAt = maxOf(row.lastViewedAt, old.lastUpdateAt))
+            }
+        }
+    }
+    return BackgroundNotice(BackgroundDelta(direct, mentions), target)
+}
+
+internal fun encodeBackgroundUnread(rows: List<BackgroundUnread>): String {
+    val data = JSONArray()
+    for (row in rows) data.put(JSONArray().put(row.channelId).put(row.lastViewedAt).put(row.direct)
+        .put(row.mentions).put(row.lastUpdateAt).put(row.muted))
+    return data.toString()
+}
+
+internal fun decodeBackgroundUnread(data: String?): List<BackgroundUnread>? {
+    if (data == null) return null
+    return try {
+        val rows = JSONArray(data)
+        List(rows.length()) { i ->
+            val row = rows.getJSONArray(i)
+            BackgroundUnread(row.getString(0), row.getLong(1), row.getLong(2), row.getLong(3),
+                row.getLong(4), row.getBoolean(5))
+        }
+    } catch (_: JSONException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
+// page=-1 streams memberships across all teams. A paginated array from an older server is
+// not a full snapshot and must never replace the last successful baseline.
+internal fun backgroundRequest(session: ServerSession): Request =
+    Request.Builder().url("${session.origin}/api/v4/users/me/channel_members?page=-1")
+        .header("Authorization", "Bearer ${session.token}")
+        .header("Accept", "application/x-ndjson")
+        .header("Cache-Control", "no-store")
+        .build()
+
+internal fun backgroundMemberships(source: BufferedSource): List<BackgroundUnread> {
+    var owner: String? = null
+    val rows = mutableListOf<BackgroundUnread>()
+    while (!source.exhausted()) {
+        val member = JSONObject(source.readUtf8LineStrict(256L * 1024))
+        val user = member.getString("user_id")
+        require(threadIdPattern.matches(user) && (owner == null || user == owner))
+        owner = user
+        val count = member.getLong("mention_count")
+        // Keep even a zero-count boundary so "mark unread" is not mistaken for a new delivery.
+        // Mattermost increments mention_count for incoming DMs and group DMs too.
+        // These channels have no team. Never add the same delivery to both categories.
+        val direct = member.getString("team_name").isEmpty()
+        val props = member.optJSONObject("notify_props")
+        val muted = props?.optString("mark_unread") == "mention" || props?.optString("push") == "none"
+        rows += BackgroundUnread(member.getString("channel_id"), member.getLong("last_viewed_at"),
+            if (direct) count else 0, if (direct) 0 else count, member.optLong("last_update_at"), muted)
+    }
+    require(owner != null)
+    return rows.distinctBy { it.channelId }
+}
+
+internal class IncompleteMemberships : IOException("Incomplete membership response")
+
+internal suspend fun fetchBackgroundUnread(session: ServerSession): List<BackgroundUnread> {
+    val call = Mattermost(session.origin).client.newCall(backgroundRequest(session))
+    return suspendCancellableCoroutine { pending ->
+        pending.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                pending.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val rows = response.use {
+                        if (it.code != 200) throw ChatHttpException(it.code)
+                        backgroundMemberships(it.body.source())
+                    }
+                    pending.resume(rows)
+                } catch (e: ChatHttpException) {
+                    pending.resumeWithException(e)
+                } catch (_: Exception) {
+                    // JSON and EOF diagnostics can contain membership data.
+                    pending.resumeWithException(IncompleteMemberships())
+                }
+            }
+        })
+    }
+}

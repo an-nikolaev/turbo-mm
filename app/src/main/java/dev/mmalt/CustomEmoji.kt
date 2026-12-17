@@ -1,0 +1,162 @@
+package dev.mmalt
+
+import androidx.compose.runtime.compositionLocalOf
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+
+internal val LocalCustomEmoji = compositionLocalOf { CustomEmojiIndex.Empty }
+
+private val emojiName = Regex("[a-zA-Z0-9_+-]{1,64}")
+private val emojiId = Regex("[a-zA-Z0-9]{26}")
+
+/** Immutable per-login snapshot. Scrolling and typing do not trigger catalog requests. */
+internal class CustomEmojiIndex(names: Map<String, String>) {
+    val byName = buildMap {
+        for ((key, id) in names) {
+            val name = key.lowercase()
+            if (emojiName.matches(key) && emojiId.matches(id) && !EmojiCatalog.builtIn(name)) put(name, id)
+        }
+    }
+    private val custom = byName.map { (name, id) -> EmojiChoice(name, ":$name:", customId = id) }
+
+    operator fun get(name: String) = byName[name.lowercase()]
+
+    // Called on a worker. Prefer exact names, then prefixes, then substring and alias matches.
+    fun search(query: String, limit: Int = Int.MAX_VALUE): List<EmojiChoice> {
+        if (limit <= 0) return emptyList()
+        val word = query.trim().trim(':').lowercase()
+        if (word.isEmpty()) return (custom.asSequence().take(8) + EmojiCatalog.all.asSequence() +
+            custom.asSequence().drop(8)).take(limit).toList()
+        val latin = transliterateEmoji(word).takeIf { it.isNotEmpty() && it != word }
+        val exact = mutableListOf<EmojiChoice>()
+        val prefix = mutableListOf<EmojiChoice>()
+        val other = mutableListOf<EmojiChoice>()
+        for (choice in custom.asSequence() + EmojiCatalog.all.asSequence()) {
+            when {
+                choice.name == word || choice.name == latin -> exact.add(choice)
+                prefix.size >= limit -> continue
+                choice.name.startsWith(word) || latin != null && choice.name.startsWith(latin) -> prefix.add(choice)
+                other.size >= limit -> continue
+                word in choice.lookup || latin != null && latin in choice.lookup -> other.add(choice)
+            }
+        }
+        return (exact.asSequence() + prefix.asSequence() + other.asSequence()).take(limit).toList()
+    }
+
+    companion object {
+        val Empty = CustomEmojiIndex(emptyMap())
+    }
+}
+
+// Phonetic transliteration for shortcodes, e.g. "взху" → "vzhu" and "вжух" → "vzhuh".
+private val russianLetters = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя".toList().zip(listOf(
+    "a", "b", "v", "g", "d", "e", "yo", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p",
+    "r", "s", "t", "u", "f", "h", "ts", "ch", "sh", "sch", "", "y", "", "e", "yu", "ya",
+)).toMap()
+
+private fun transliterateEmoji(word: String) = buildString {
+    for (char in word) append(russianLetters[char] ?: char)
+}
+
+private const val PAGE_SIZE = 200
+private const val CACHE_KEY = "emoji:custom"
+private const val REFRESH_INTERVAL = 10 * 60_000L
+
+/** Fetch sequentially, using one host slot. Only replace a cached index after the last page. */
+internal class CustomEmojiReader(
+    private val scope: CoroutineScope,
+    private val http: ChatHttp,
+    private val cache: FeatureCache,
+    private val expired: () -> Unit,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+) {
+    private val changes = MutableStateFlow(CustomEmojiIndex.Empty)
+    val index = changes.asStateFlow()
+    private var request: Job? = null
+    private var restored = false
+    private var dirty = true
+    private var needsSave = false
+    private var loadedAt = 0L
+
+    fun pause() {
+        if (request?.isActive == true) dirty = true
+        request?.cancel()
+        request = null
+    }
+
+    fun refresh(force: Boolean = false) {
+        if (force) dirty = true
+        if (request?.isActive == true || !dirty && System.currentTimeMillis() - loadedAt in 0 until REFRESH_INTERVAL) return
+        request = scope.launch {
+            if (!restored) {
+                try {
+                    withContext(io) {
+                        val data = cache.read(CACHE_KEY)?.let(::JSONObject) ?: return@withContext null
+                        CustomEmojiIndex(data.keys().asSequence().associateWith { data.getString(it) })
+                    }?.let { changes.value = it }
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                }
+                restored = true
+            }
+            do {
+                dirty = false
+                loadedAt = 0L
+                val fresh = try {
+                    withContext(io) { fetch() }
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    when ((e as? ChatHttpException)?.status) {
+                        401 -> { expired(); return@launch }
+                        403, 501 -> CustomEmojiIndex.Empty
+                        else -> continue
+                    }
+                }
+                loadedAt = System.currentTimeMillis()
+                if (withContext(io) { changes.value.byName != fresh.byName }) {
+                    changes.value = fresh
+                    needsSave = true
+                }
+                if (!needsSave) continue
+                try {
+                    withContext(io) { cache.write(CACHE_KEY, JSONObject(fresh.byName).toString()) }
+                    needsSave = false
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                }
+            } while (dirty)
+        }
+    }
+
+    private suspend fun fetch(): CustomEmojiIndex {
+        val names = linkedMapOf<String, String>()
+        var page = 0
+        do {
+            val before = names.size
+            val rows = JSONArray(http.request("/emoji?page=$page&per_page=$PAGE_SIZE&sort=name", null))
+            for (i in 0 until rows.length()) {
+                val row = rows.getJSONObject(i)
+                if (row.optLong("delete_at") != 0L) continue
+                val id = row.getString("id")
+                val name = row.getString("name")
+                if (!emojiId.matches(id) || !emojiName.matches(name)) throw IOException("Invalid emoji metadata")
+                names[name] = id
+            }
+            if (rows.length() < PAGE_SIZE) return CustomEmojiIndex(names)
+            // Refuse a server that ignores pagination, without publishing an incomplete snapshot.
+            if (names.size == before) throw IOException("Repeated emoji page")
+            page++
+        } while (true)
+    }
+}

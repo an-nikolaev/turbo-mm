@@ -1,0 +1,116 @@
+package dev.mmalt
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+/** One per list. Measurement and the exposure tracker both run on the UI thread. */
+internal class MessageFolds(private val list: LazyListState) {
+    private val collapsed = mutableSetOf<String>()
+    private var paddedFor: String? = null
+    var extraTopPx by mutableIntStateOf(0)
+        private set
+
+    fun isCollapsed(id: String) = id in collapsed
+
+    fun measured(id: String, clipped: Boolean) {
+        if (clipped) collapsed += id else collapsed -= id
+    }
+
+    fun anchor(id: String, delta: Int) {
+        val layout = list.layoutInfo
+        val item = layout.visibleItemsInfo.firstOrNull { it.key == id } ?: return
+        if (!layout.reverseLayout) {
+            // Normal lists already grow downwards. On collapse bring an offscreen start back.
+            if (delta < 0 && item.offset < 0) list.requestScrollToItem(item.index)
+            return
+        }
+        // Reverse lists measure offsets from the bottom. Reserve any unused space at the
+        // top of a short conversation, otherwise LazyColumn would clamp the new offset.
+        if (delta > 0 && !list.canScrollForward && !list.canScrollBackward) {
+            val last = layout.visibleItemsInfo.last()
+            val free = layout.viewportEndOffset - layout.afterContentPadding - last.offset - last.size
+            if (free > 0) {
+                paddedFor = id
+                extraTopPx = free
+            }
+        } else if (delta < 0 && paddedFor == id) {
+            paddedFor = null
+            extraTopPx = 0
+        }
+        val offset = delta - item.offset
+        val top = item.size + delta - layout.viewportEndOffset + layout.afterContentPadding
+        // Apply the new anchor in the same measure pass as the text change, not one frame later.
+        list.requestScrollToItem(item.index, if (delta > 0) offset else maxOf(offset, top))
+    }
+}
+
+private class MessageMeasure(var hidden: Int = 0)
+
+@Composable
+internal fun CollapsibleMessage(post: ChatPost, folds: MessageFolds) {
+    var expanded by rememberSaveable(post.id) { mutableStateOf(false) }
+    val ui = LocalStrings.current
+    val measured = remember(post.id) { MessageMeasure() }
+    val lineHeight = MaterialTheme.typography.bodyLarge.lineHeight
+    val label = if (expanded) ui.collapse else ui.showMore
+    // Clip a single measured Markdown document. Cutting the source string breaks code
+    // fences, nested blocks and links. The control is laid out only if there is overflow.
+    Layout(content = {
+        Column(Modifier.clipToBounds().layout { measurable, constraints ->
+            val body = measurable.measure(constraints)
+            val limit = lineHeight.roundToPx() * 10
+            measured.hidden = (body.height - limit).coerceAtLeast(0)
+            folds.measured(post.id, !expanded && measured.hidden > 0)
+            layout(body.width, if (expanded) body.height else minOf(body.height, limit)) {
+                body.placeRelative(0, 0)
+            }
+        }) { MessageContents(post) }
+        Text(
+            label,
+            Modifier.testTag("fold-${post.id}")
+                .semantics { stateDescription = if (expanded) ui.expanded else ui.collapsed }
+                .clickable(role = Role.Button) {
+                    folds.anchor(post.id, if (expanded) -measured.hidden else measured.hidden)
+                    expanded = !expanded
+                }
+                .padding(vertical = 14.dp),
+            style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }) { children, constraints ->
+        val body = children[0].measure(constraints)
+        val control = if (measured.hidden > 0) children[1].measure(constraints) else null
+        layout(maxOf(body.width, control?.width ?: 0), body.height + (control?.height ?: 0)) {
+            body.placeRelative(0, 0)
+            control?.placeRelative(0, body.height)
+        }
+    }
+}
+
+@Composable
+internal fun MessageContents(post: ChatPost) {
+    val text = post.messageText(LocalStrings.current)
+    if (text.isNotEmpty() || post.edited) MarkdownMessage(text, post.edited)
+    if (post.hasBotCards) BotCards(post)
+}

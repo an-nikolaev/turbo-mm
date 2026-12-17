@@ -1,0 +1,223 @@
+package dev.mmalt
+
+import android.content.ContentResolver
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+
+class AttachmentProvider : FileProvider()
+
+internal const val MAX_ATTACHMENTS = 10
+
+internal enum class TransferIssue { Denied, TooLarge, Failed, Metered }
+private class MeteredTransfer : IOException()
+
+internal data class PendingUpload(
+    val key: Long,
+    val target: MessageTarget,
+    val uri: Uri,
+    val name: String = "",
+    val progress: TransferProgress = TransferProgress(),
+    val issue: TransferIssue? = null,
+    val confirmed: Attachment? = null,
+)
+
+internal class AttachmentReader(
+    private val scope: CoroutineScope,
+    context: Context,
+    client: OkHttpClient,
+    token: String,
+    private val expired: () -> Unit,
+) {
+    private val app = context.applicationContext
+    private val api = AttachmentApi(client, token)
+    private val uploads = MutableStateFlow<List<PendingUpload>>(emptyList())
+    val pending = uploads.asStateFlow()
+    private val jobs = mutableMapOf<Long, Job>()
+    private val order = Semaphore(1)
+    private var lastKey = 0L
+    // A previous process may have died with an external viewer open.
+    private val prepared = scope.async(Dispatchers.IO) {
+        directory(app).deleteRecursively()
+        AttachmentPart.trim(partials(app))
+    }
+
+    private fun checkTraffic(size: Long, allowed: Boolean) {
+        if (allowed || size in 0 until 10L * 1024 * 1024) return
+        if (app.getSharedPreferences("media", Context.MODE_PRIVATE).getBoolean("confirmMetered", false) &&
+            app.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered != false) {
+            throw MeteredTransfer()
+        }
+    }
+
+    fun forget(channelId: String) {
+        uploads.value.filter { it.target.channelId == channelId }.forEach { remove(it.key) }
+    }
+
+    fun retain(channelIds: Set<String>) {
+        uploads.value.filter { it.target.channelId !in channelIds }.forEach { remove(it.key) }
+    }
+
+    fun remove(key: Long) {
+        jobs.remove(key)?.cancel()
+        uploads.update { rows -> rows.filterNot { it.key == key } }
+    }
+
+    private fun change(key: Long, update: (PendingUpload) -> PendingUpload) {
+        uploads.update { rows -> rows.map { if (it.key == key) update(it) else it } }
+    }
+
+    fun add(target: MessageTarget, selected: List<Uri>, composer: MessageComposer): Boolean {
+        val draft = composer.open(target).value
+        if (draft.locked || !scope.isActive) return false
+        val uris = selected.distinct().filterNot { uri ->
+            uploads.value.any { it.target == target && it.uri == uri }
+        }
+        if (uris.any { it.scheme != ContentResolver.SCHEME_CONTENT } ||
+            draft.files.size + uploads.value.count { it.target == target } + uris.size > MAX_ATTACHMENTS) return false
+        for (uri in uris) {
+            val item = PendingUpload(++lastKey, target, uri)
+            uploads.update { it + item }
+            upload(item.key, composer)
+        }
+        return true
+    }
+
+    fun upload(key: Long, composer: MessageComposer) {
+        val item = uploads.value.firstOrNull { it.key == key } ?: return
+        if (jobs[key]?.isActive == true) return
+        change(key) { it.copy(issue = null, progress = TransferProgress()) }
+        jobs[key] = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                // Preserve picker order, and reserve a transfer slot for viewing existing attachments.
+                order.withPermit {
+                    // Retry only the draft update when the server already acknowledged the upload.
+                    val result = item.confirmed ?: send(item).also { file -> change(key) { it.copy(confirmed = file) } }
+                    currentCoroutineContext().ensureActive()
+                    if (!composer.attach(item.target, result) && result.id !in composer.open(item.target).value.fileIds) {
+                        throw IOException("Draft unavailable")
+                    }
+                    uploads.update { rows -> rows.filterNot { it.key == key } }
+                }
+            } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
+                val issue = issue(error)
+                change(key) { it.copy(issue = issue) }
+            } finally {
+                jobs.remove(key)
+            }
+        }
+        jobs[key]?.start()
+    }
+
+    private suspend fun send(item: PendingUpload): Attachment {
+        val (name, size) = withContext(Dispatchers.IO) { describe(item.uri) }
+        change(item.key) { it.copy(name = name, progress = TransferProgress(total = size)) }
+        withContext(Dispatchers.IO) { checkTraffic(size, item.issue == TransferIssue.Metered) }
+        return api.upload(item.target.channelId, name, size, {
+            app.contentResolver.openInputStream(item.uri) ?: throw IOException("No document")
+        }) { progress -> change(item.key) { it.copy(progress = progress) } }
+    }
+
+    private fun describe(uri: Uri): Pair<String, Long> {
+        val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        val cursor = app.contentResolver.query(uri, columns, null, null, null)
+        return cursor?.use {
+            if (!it.moveToFirst()) return@use null
+            val nameIndex = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            val sizeIndex = it.getColumnIndex(OpenableColumns.SIZE)
+            val name = if (nameIndex < 0) null else it.getString(nameIndex)
+            val size = if (sizeIndex < 0 || it.isNull(sizeIndex)) -1L else it.getLong(sizeIndex)
+            attachmentName(name.orEmpty()).ifBlank { "file" } to size.coerceAtLeast(-1)
+        } ?: ("file" to -1L)
+    }
+
+    fun issue(error: Exception): TransferIssue {
+        if (error is MeteredTransfer) return TransferIssue.Metered
+        return when ((error as? ChatHttpException)?.status) {
+            401 -> {
+                if (scope.isActive) expired()
+                TransferIssue.Denied
+            }
+            403, 404 -> TransferIssue.Denied
+            413 -> TransferIssue.TooLarge
+            else -> TransferIssue.Failed
+        }
+    }
+
+    // The dialog owns this file. Only a fully verified download can reach an external app.
+    suspend fun view(
+        file: Attachment,
+        progress: (TransferProgress) -> Unit,
+        allowMetered: Boolean = false,
+        display: suspend (Attachment, File) -> Unit,
+    ) {
+        prepared.await()
+        val info = if (file.name.isBlank()) api.info(file.id) else file
+        val name = attachmentName(info.name).ifBlank { "file" }
+        val extension = name.substringAfterLast('.', "").takeIf { it.matches(Regex("[a-zA-Z0-9]{1,16}")) }
+        val temp = File(directory(app), UUID.randomUUID().toString() + extension?.let { ".$it" }.orEmpty())
+        try {
+            withContext(Dispatchers.IO) {
+                scope.coroutineContext.ensureActive()
+                val parent = checkNotNull(temp.parentFile)
+                if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) throw IOException("Cache unavailable")
+                checkTraffic(info.size, allowMetered)
+                api.downloadTo(info, partials(app), temp) {
+                    scope.coroutineContext.ensureActive()
+                    progress(it)
+                }
+            }
+            scope.coroutineContext.ensureActive()
+            display(info.copy(name = name), temp)
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { temp.delete() }
+        }
+    }
+
+    suspend fun save(temp: File, uri: Uri, progress: (TransferProgress) -> Unit) = withContext(Dispatchers.IO) {
+        require(uri.scheme == ContentResolver.SCHEME_CONTENT)
+        scope.coroutineContext.ensureActive()
+        temp.inputStream().use { input ->
+            val stream = app.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("No destination")
+            stream.use { output ->
+                copyAttachment(input, output, temp.length()) {
+                    coroutineContext.ensureActive()
+                    progress(it)
+                }
+            }
+        }
+    }
+
+    companion object {
+        private fun directory(context: Context) = File(context.cacheDir, "opened-attachments")
+        private fun partials(context: Context) = File(context.cacheDir, "incomplete-attachments")
+        fun clearPartials(context: Context) = AttachmentPart.trim(partials(context), clear = true)
+        fun clear(context: Context) {
+            directory(context).deleteRecursively()
+            partials(context).deleteRecursively()
+        }
+    }
+}

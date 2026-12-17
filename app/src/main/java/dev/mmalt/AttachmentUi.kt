@@ -1,0 +1,358 @@
+package dev.mmalt
+
+import android.content.ClipData
+import android.content.Intent
+import android.text.format.Formatter
+import android.webkit.MimeTypeMap
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+internal val LocalAttachments = staticCompositionLocalOf<AttachmentReader?> { null }
+
+private fun UiStrings.fileLabel(en: String, ru: String) = if (this == UiStrings.English) en else ru
+
+private fun UiStrings.issueLabel(issue: TransferIssue) = when (issue) {
+    TransferIssue.Denied -> fileLabel("File unavailable", "Файл недоступен")
+    TransferIssue.TooLarge -> fileLabel("File too large", "Слишком большой файл")
+    TransferIssue.Failed -> fileLabel("Transfer failed", "Ошибка передачи")
+    TransferIssue.Metered -> fileLabel("Metered network. Data charges may apply.", "Сеть с лимитом трафика. Возможна доплата.")
+}
+
+@Composable
+internal fun uploadsPending(target: MessageTarget): Boolean {
+    val reader = LocalAttachments.current ?: return false
+    val pending by reader.pending.collectAsStateWithLifecycle()
+    return pending.any { it.target == target }
+}
+
+@Composable
+internal fun AttachmentButton(target: MessageTarget, draft: MessageDraft, composer: MessageComposer) {
+    val reader = LocalAttachments.current ?: return
+    val context = LocalContext.current
+    val ui = LocalStrings.current
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty() && !reader.add(target, uris, composer)) {
+            val message = ui.fileLabel("Could not attach files. Up to 10 per message.", "Не удалось добавить файлы. Не более 10 на сообщение.")
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun pickFiles() {
+        try {
+            picker.launch(arrayOf("*/*"))
+        } catch (_: RuntimeException) {
+            Toast.makeText(context, ui.fileLabel("File picker unavailable", "Выбор файла недоступен"), Toast.LENGTH_SHORT).show()
+        }
+    }
+    var menu by remember(target) { mutableStateOf(false) }
+    Box {
+        IconButton(
+            enabled = !draft.locked && draft.files.size < MAX_ATTACHMENTS,
+            colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+            modifier = Modifier.testTag("attach").semantics { contentDescription = ui.fileLabel("Attach files", "Прикрепить файлы") },
+            onClick = { if (context.clipHasImage()) menu = true else pickFiles() },
+        ) { Paperclip() }
+        if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text(ui.mediaLabel("Paste image", "Вставить изображение")) },
+                modifier = Modifier.testTag("paste-image"),
+                onClick = { menu = false; context.pasteImage(target, reader, composer, ui) })
+            DropdownMenuItem(text = { Text(ui.fileLabel("Attach files", "Прикрепить файлы")) },
+                onClick = { menu = false; pickFiles() })
+        }
+    }
+}
+
+@Composable
+private fun Paperclip() {
+    val tint = LocalContentColor.current
+    Canvas(Modifier.size(24.dp)) {
+        val u = 1.dp.toPx()
+        drawPath(Path().apply {
+            moveTo(21*u, 11*u)
+            lineTo(12*u, 20*u)
+            cubicTo(6*u, 26*u, -2*u, 17*u, 4*u, 11*u)
+            lineTo(13*u, 2*u)
+            cubicTo(17*u, -2*u, 23*u, 4*u, 19*u, 8*u)
+            lineTo(10*u, 17*u)
+            cubicTo(8*u, 19*u, 5*u, 16*u, 7*u, 14*u)
+            lineTo(15*u, 6*u)
+        }, tint, style = Stroke(1.8f*u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+private fun ProgressBar(value: TransferProgress) {
+    val fraction = value.fraction
+    if (fraction == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+    else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+}
+
+@Composable
+internal fun AttachmentStrip(target: MessageTarget, draft: MessageDraft, composer: MessageComposer) {
+    val reader = LocalAttachments.current ?: return
+    val pending by reader.pending.collectAsStateWithLifecycle()
+    val items = pending.filter { it.target == target }
+    if (draft.files.isEmpty() && items.isEmpty()) return
+    val ui = LocalStrings.current
+    val colors = MaterialTheme.colorScheme
+    val card = Modifier.background(colors.surfaceContainerHigh, RoundedCornerShape(14.dp)).padding(start = 10.dp)
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (file in draft.files) key(file.id) {
+            Row(card, verticalAlignment = Alignment.CenterVertically) {
+                Text(file.name.ifBlank { ui.attachment }, Modifier.widthIn(max = 166.dp), maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                IconButton(enabled = !draft.locked, onClick = { composer.detach(target, file.id) },
+                    modifier = Modifier.testTag("detach-${file.id}").semantics {
+                        contentDescription = ui.fileLabel("Remove file", "Убрать файл") + " " + file.name
+                    }) { Text("×", style = MaterialTheme.typography.titleLarge) }
+            }
+        }
+        for (item in items) key(item.key) {
+            Row(card, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.width(132.dp)) {
+                    Text(item.name.ifBlank { ui.loading }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall)
+                    if (item.issue == null) ProgressBar(item.progress)
+                    else Text(ui.issueLabel(item.issue), style = MaterialTheme.typography.labelSmall, color = colors.error)
+                }
+                if (item.issue != null) TextButton(onClick = { reader.upload(item.key, composer) },
+                    modifier = Modifier.testTag("retry-upload-${item.key}")) {
+                    Text(if (item.issue == TransferIssue.Metered) ui.fileLabel("Upload", "Отправить") else ui.retry)
+                }
+                IconButton(onClick = { reader.remove(item.key) }, modifier = Modifier.testTag("cancel-upload-${item.key}")
+                    .semantics { contentDescription = ui.cancel + " " + item.name }) {
+                    Text("×", style = MaterialTheme.typography.titleLarge)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AttachmentList(files: List<Attachment>) {
+    if (files.isEmpty()) return
+    val reader = LocalAttachments.current
+    val ui = LocalStrings.current
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    var selected by remember(files) { mutableStateOf<Attachment?>(null) }
+    for (file in files) {
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp).background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp))
+            .clickable(enabled = reader != null, role = Role.Button) { selected = file }
+            .testTag("file-${file.id}").heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(if (isVideo(file.name)) "▶" else "↓", color = colors.primary, style = MaterialTheme.typography.titleLarge)
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(file.name.ifBlank { ui.attachment }, color = colors.onSurface, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                if (file.size >= 0) Text(Formatter.formatShortFileSize(context, file.size), color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+    if (reader != null) selected?.let { key(it.id) { AttachmentDialog(reader, it) { selected = null } } }
+}
+
+@Composable
+internal fun SaveOriginal(id: String, modifier: Modifier = Modifier) {
+    val reader = LocalAttachments.current ?: return
+    val ui = LocalStrings.current
+    var show by remember(id) { mutableStateOf(false) }
+    IconButton(onClick = { show = true }, modifier = modifier.testTag("save-original-$id").semantics {
+        contentDescription = ui.fileLabel("Save original", "Сохранить оригинал")
+    }) {
+        val tint = LocalContentColor.current
+        Canvas(Modifier.size(24.dp)) {
+            val u = 1.dp.toPx()
+            drawPath(Path().apply {
+                moveTo(12*u, 3*u)
+                lineTo(12*u, 15*u)
+                moveTo(7*u, 10*u)
+                lineTo(12*u, 15*u)
+                lineTo(17*u, 10*u)
+                moveTo(4*u, 16*u)
+                lineTo(4*u, 20*u)
+                lineTo(20*u, 20*u)
+                lineTo(20*u, 16*u)
+            }, tint, style = Stroke(2*u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    }
+    if (show) AttachmentDialog(reader, Attachment(id, ""), saveOriginal = true) { show = false }
+}
+
+@Composable
+internal fun AttachmentDialog(
+    reader: AttachmentReader, attachment: Attachment, saveOriginal: Boolean = false, dismiss: () -> Unit,
+) {
+    val ui = LocalStrings.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val progress = remember { MutableStateFlow(TransferProgress()) }
+    // Observe the first resumable update here even if the dialog is still attaching.
+    val value = progress.collectAsStateWithLifecycle().value
+    var file by remember { mutableStateOf(attachment) }
+    var ready by remember { mutableStateOf<File?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
+    var issue by remember { mutableStateOf<TransferIssue?>(null) }
+    var paused by remember { mutableStateOf(false) }
+    var allowMetered by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var video by remember { mutableStateOf(false) }
+    var play by remember { mutableStateOf(false) }
+    var exportFailed by remember { mutableStateOf(false) }
+    LaunchedEffect(reader, attempt, paused) {
+        if (paused) return@LaunchedEffect
+        issue = null
+        progress.value = TransferProgress()
+        try {
+            reader.view(attachment, { progress.value = it }, allowMetered) { info, temp ->
+                file = info
+                video = !saveOriginal && isVideo(info.name) && withContext(Dispatchers.IO) { localVideo(temp) }
+                if (paused) return@view
+                ready = temp
+                awaitCancellation()
+            }
+        } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
+            issue = reader.issue(error)
+        }
+    }
+    val mime = remember(file.name) {
+        MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.name.substringAfterLast('.', "").lowercase())
+            ?: "application/octet-stream"
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime)) { uri ->
+        val temp = ready
+        if (uri != null && temp != null) scope.launch {
+            saving = true
+            exportFailed = false
+            progress.value = TransferProgress()
+            try {
+                reader.save(temp, uri) { progress.value = it }
+                Toast.makeText(context, ui.fileLabel("File saved", "Файл сохранён"), Toast.LENGTH_SHORT).show()
+                dismiss()
+            } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
+                exportFailed = true
+            } finally {
+                saving = false
+            }
+        }
+    }
+    fun save() {
+        try {
+            picker.launch(file.name)
+        } catch (_: RuntimeException) {
+            exportFailed = true
+        }
+    }
+    val temp = ready
+    LaunchedEffect(temp) { if (saveOriginal && temp != null) save() }
+    fun openExternal(local: File) {
+        try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.attachments", local, file.name)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                clipData = ClipData.newRawUri(file.name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, null))
+        } catch (_: RuntimeException) {
+            Toast.makeText(context, ui.fileLabel("No viewer available", "Нет приложения для просмотра"),
+                Toast.LENGTH_SHORT).show()
+        }
+    }
+    if (play && temp != null) {
+        VideoPlayer(temp, openExternal = { openExternal(temp) }) { play = false }
+        return
+    }
+    // Read the outcome in the owner composition, like ready above. A fast 403 can
+    // arrive while the dialog's separate composition is attaching its first frame.
+    val failure = issue
+    AlertDialog(
+        onDismissRequest = { if (!saving) dismiss() },
+        title = { Text(file.name.ifBlank { ui.attachment }, maxLines = 3, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (failure != null) Text(ui.issueLabel(failure), Modifier.testTag("transfer-error"),
+                    color = MaterialTheme.colorScheme.error)
+                else if (temp == null || saving) {
+                    Text(when {
+                        saving -> ui.saving
+                        paused -> ui.fileLabel("Paused", "Загрузка приостановлена")
+                        else -> ui.loading
+                    })
+                    ProgressBar(value)
+                    if (value.total > 0) {
+                        Text(Formatter.formatShortFileSize(context, value.bytes) + " / " +
+                            Formatter.formatShortFileSize(context, value.total), style = MaterialTheme.typography.bodySmall)
+                    } else if (value.bytes > 0) {
+                        Text(Formatter.formatShortFileSize(context, value.bytes), style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (value.resumable && !saving && !paused && value.bytes < value.total) {
+                        TextButton(onClick = { if (ready == null) paused = true }, modifier = Modifier.testTag("pause-download")) {
+                            Text(ui.fileLabel("Pause", "Приостановить"))
+                        }
+                    }
+                } else {
+                    if (video) Button(onClick = { play = true }, modifier = Modifier.fillMaxWidth().testTag("play-video")) {
+                        Text(ui.mediaLabel("Play video", "Воспроизвести видео"))
+                    }
+                    if (exportFailed) Text(ui.fileLabel("Could not save. Check free space and try again.",
+                        "Не удалось сохранить. Проверьте свободное место и повторите."), color = MaterialTheme.colorScheme.error)
+                    if (!saveOriginal) FilledTonalButton(onClick = { openExternal(temp) },
+                        modifier = Modifier.fillMaxWidth().testTag("open-file")) { Text(ui.fileLabel("Open with…", "Открыть с помощью…")) }
+                    Button(onClick = { save() }, modifier = Modifier.fillMaxWidth().testTag("save-file")) {
+                        Text(ui.fileLabel("Save a copy", "Сохранить копию"))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (failure != null || paused) TextButton(onClick = {
+                if (failure == TransferIssue.Metered) allowMetered = true
+                paused = false
+                attempt++
+            }, modifier = Modifier.testTag("resume-download")) {
+                Text(when {
+                    failure == TransferIssue.Metered -> ui.fileLabel("Download", "Скачать")
+                    paused -> ui.fileLabel("Resume", "Продолжить")
+                    else -> ui.retry
+                })
+            } else if (!saving) TextButton(onClick = dismiss) { Text(if (temp == null) ui.cancel else ui.close) }
+        },
+        dismissButton = { if (failure != null || paused) TextButton(onClick = dismiss) { Text(ui.close) } },
+    )
+}

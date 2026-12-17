@@ -1,0 +1,67 @@
+package dev.mmalt
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun CompactHeader(
+    title: String,
+    sync: SyncState,
+    fetched: Long,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    backTag: String,
+    refreshTag: String,
+    connected: Boolean? = null,
+    notice: String? = null,
+    noticeIsError: Boolean = false,
+    statusAction: (@Composable () -> Unit)? = null,
+    onTitle: (() -> Unit)? = null,
+) {
+    val ui = LocalStrings.current
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp).heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Tool(Glyph.Back, ui.back, backTag, onBack)
+        BoxWithConstraints(Modifier.weight(1f)) {
+            // Leave room for the title even with a long localized error or large system text.
+            val statusWidth = maxWidth * .55f
+            val fullLabelWidth = if (sync.issue != null) 200.dp else 136.dp
+            val compact = statusWidth < fullLabelWidth * LocalDensity.current.fontScale
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    title, Modifier.weight(1f).then(
+                        if (onTitle == null) Modifier else Modifier.clickable(onClick = onTitle)
+                            .padding(vertical = 10.dp)
+                    ).padding(end = 8.dp),
+                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                    color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Box(Modifier.widthIn(max = statusWidth)) {
+                    if (statusAction != null) statusAction()
+                    else if (notice == null) SyncStatus(sync, fetched, connected, compact = compact)
+                    else Text(
+                        notice, color = if (noticeIsError) colors.error else colors.primary,
+                        style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.End,
+                    )
+                }
+            }
+        }
+        if (sync.refreshing) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        } else Tool(Glyph.Refresh, ui.refresh, refreshTag, onRefresh)
+    }
+}

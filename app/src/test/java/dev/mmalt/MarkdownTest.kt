@@ -1,0 +1,101 @@
+package dev.mmalt
+
+import org.commonmark.ext.gfm.tables.TableCell
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Test
+
+class MarkdownTest {
+    @After fun clear() = clearMarkdownCache()
+
+    private fun spans(text: String) = (readMarkdown(text).blocks.single() as MarkdownBlock.Body).spans
+
+    @Test fun nestedInlineStylesAndCodeStayDistinct() {
+        val rows = spans("**важно и *срочно*** ~~старое~~ `@alex :smile: **сырой**`")
+        assertTrue(rows.any { it.bold && !it.italic && it.text.startsWith("важно") })
+        assertTrue(rows.any { it.bold && it.italic && it.text == "срочно" })
+        assertTrue(rows.any { it.strike && it.text == "старое" })
+        assertEquals(MarkdownSpan("@alex :smile: **сырой**", code = true), rows.last())
+    }
+
+    @Test fun aliasesMentionsAndBareUrlsAreTokenizedWithoutChangingUnknownCodes() {
+        val text = "user@example.org @alex.test. @all :+1: :rocket: :unknown_team_emoji: (https://example.org/a(b))."
+        val tokens = spans(text)
+        assertEquals(listOf("@alex.test", "@all"), tokens.filter { it.mention }.map { it.text })
+        assertEquals(listOf("https://example.org/a(b)"), tokens.mapNotNull { it.link })
+        assertEquals(text.replace(":+1:", "👍").replace(":rocket:", "🚀"), readMarkdown(text).preview)
+    }
+
+    @Test fun invalidLinksRemoteImagesAndHtmlHaveNoActions() {
+        val rows = spans("[ссылка](https://example.org/a) [интент](intent://unsafe) [код](javascript:foo) " +
+            "[логин](https://user:pw@example.org) ![логотип](https://external.test/pic.png) <i>строка</i>")
+        assertEquals(listOf("https://example.org/a"), rows.mapNotNull { it.link })
+        assertEquals("логотип", rows.single { it.italic }.text)
+    }
+
+    @Test fun channelMentionsRespectBoundariesCodeAndExplicitLinkDestinations() {
+        val rows = spans("(**~town-square**), ~backend_api. a~b /~user `~code` " +
+            "[~label](https://example.org/~other) ~~старое~~ ~" + "a".repeat(65))
+        assertEquals(listOf(ChatLink.Channel("town-square"), ChatLink.Channel("backend_api")),
+            rows.mapNotNull { it.chatLink })
+        assertTrue(rows.single { it.text == "~town-square" }.bold)
+        assertEquals("https://example.org/~other", rows.single { it.text == "~label" }.link)
+        assertTrue(rows.single { it.text == "старое" }.strike)
+    }
+
+    @Test fun linksUseParsedMattermostPathsInBareAutolinkAndMarkdownForms() {
+        val id = "a".repeat(26)
+        val rows = spans("($SERVER/alpha/pl/$id). <$SERVER/_redirect/pl/$id> " +
+            "[пост](/pl/$id) [канал]($SERVER/team/channels/Town-Square/?x=1#anchor)")
+        assertEquals(listOf(ChatLink.Post(id), ChatLink.Post(id), ChatLink.Post(id),
+            ChatLink.Channel("town-square", "team")), rows.mapNotNull { it.chatLink })
+        assertTrue(rows.none { it.link != null })
+    }
+
+    @Test fun linksToOtherOriginsAndUnsupportedPathsNeverBecomeInternalLookups() {
+        val id = "b".repeat(26)
+        val urls = listOf(
+            "$SERVER.example.org/alpha/pl/$id", "$SERVER:8443/alpha/pl/$id",
+            "https://example.org/?target=$SERVER/alpha/pl/$id", "$SERVER/alpha/pl/$id/extra",
+            "$SERVER/alpha/pl/short", "$SERVER/alpha/channels/a%2Fb", "$SERVER/alpha/channels/other/extra",
+        )
+        val rows = spans(urls.joinToString(" ") + " [нет](//example.org/alpha/pl/$id)")
+        assertTrue(rows.none { it.chatLink != null })
+        assertEquals(urls, rows.mapNotNull { it.link })
+    }
+
+    @Test fun headingsNestedListsBlockquotesAndFences() {
+        val blocks = readMarkdown("# Секция\n\n> Цитата\n\n3. Первый\n   - Подпункт\n4. Второй\n\n" +
+            "```kt\nval x = \"**текст**\"\n```").blocks
+        assertEquals(1, (blocks[0] as MarkdownBlock.Body).heading)
+        assertTrue(blocks[1] is MarkdownBlock.Quote)
+        val list = blocks[2] as MarkdownBlock.Items
+        assertEquals(3, list.start)
+        assertEquals(2, list.items.size)
+        assertNull((list.items.first().last() as MarkdownBlock.Items).start)
+        assertEquals(MarkdownBlock.Source("val x = \"**текст**\"", "kt"), blocks.last())
+    }
+
+    @Test fun tablePreservesAlignmentAndInlineMarkup() {
+        val grid = readMarkdown("| A | B |\n|---|---:|\n|**x**|12|").blocks.single() as MarkdownBlock.Grid
+        assertEquals(2, grid.rows.size)
+        assertEquals(TableCell.Alignment.RIGHT, grid.rows[1][1].alignment)
+        assertEquals(MarkdownSpan("x", bold = true), grid.rows[1][0].spans.single())
+    }
+
+    @Test fun cacheIsBoundedAndClearedBetweenAccounts() {
+        val message = "**private**"
+        val old = readMarkdown(message)
+        assertSame(old, readMarkdown(message))
+        repeat(193) { readMarkdown("test $it") }
+        assertNull(cachedMarkdown(message))
+        readMarkdown(message)
+        clearMarkdownCache()
+        assertNull(cachedMarkdown(message))
+    }
+
+    @Test fun excessiveNestingFallsBackToLiteralText() {
+        val input = "> ".repeat(50) + "hello"
+        assertEquals(input, spans(input).single().text)
+    }
+}

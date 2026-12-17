@@ -1,0 +1,180 @@
+package dev.mmalt
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.IOException
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class CustomEmojiTest {
+    private val id = "e".repeat(26)
+    private val one = """[{"id":"$id","name":"vzhuh"}]"""
+    private val page = (1..200).joinToString(",", "[", "]") {
+        """{"id":"${it.toString().padStart(26, 'x')}","name":"test-$it"}"""
+    }
+    private class Cache(var value: String? = null) : FeatureCache {
+        override suspend fun read(key: String) = value
+        override suspend fun write(key: String, data: String) { value = data }
+        override suspend fun remove(key: String) { value = null }
+    }
+
+    @Test fun combinedSearchSupportsShortcodesTransliterationAndOriginalAliases() {
+        val index = CustomEmojiIndex(mapOf("after-vzhu" to id, "vzhuh" to id, "heart" to id,
+            "bad/name" to id, "invalid" to "../bad", "rocket-custom" to id))
+        for (query in listOf(":vzhu", ":взху", "ВЖУХ", ":vzhuh:")) {
+            val first = index.search(query, limit = 1).single()
+            assertEquals("vzhuh", first.name)
+            assertEquals(":vzhuh:", first.unicode)
+            assertEquals(id, first.customId)
+        }
+        assertEquals(id, index["VZHUH"])
+        assertNull(index["heart"])
+        assertNull(index["bad/name"])
+        assertNull(index["invalid"])
+        assertNull(index.search("rocket").first().customId)
+        assertTrue(index.search("rocket").any { it.name == "rocket-custom" })
+        assertEquals("heart", EmojiCatalog.search("хеарт").first().name)
+        assertEquals("rocket", index.search("ракета").single().name)
+        val picker = index.search("")
+        assertNotNull(picker.first().customId)
+        assertEquals(picker.size, picker.distinctBy { it.name }.size)
+    }
+
+    @Test fun readsAllPagesIntoOneSnapshotAndRestoresOffline() = runTest {
+        val cache = Cache()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val paths = mutableListOf<String>()
+        val api = ChatHttp { path, body ->
+            assertNull(body)
+            paths += path
+            if (paths.size == 1) page else one
+        }
+        val reader = CustomEmojiReader(this, api, cache, {}, dispatcher)
+        reader.refresh()
+        reader.refresh()
+        runCurrent()
+        assertEquals(201, reader.index.value.byName.size)
+        assertEquals(id, reader.index.value["vzhuh"])
+        reader.refresh()
+        runCurrent()
+        assertEquals(listOf("/emoji?page=0&per_page=200&sort=name", "/emoji?page=1&per_page=200&sort=name"), paths)
+        val offline = CustomEmojiReader(this, ChatHttp { _, _ -> throw IOException() }, cache, {}, dispatcher)
+        offline.refresh()
+        runCurrent()
+        assertEquals(reader.index.value.byName, offline.index.value.byName)
+    }
+
+    @Test fun partialOrRepeatedPagesCannotDisplaceWorkingCatalog() = runTest {
+        val cached = """{"vzhuh":"$id"}"""
+        val cache = Cache(cached)
+        var calls = 0
+        val api = ChatHttp { _, _ ->
+            calls++
+            if (calls == 2) throw IOException()
+            if (calls > 4) error("Unbounded pagination")
+            page
+        }
+        val reader = CustomEmojiReader(this, api, cache, {}, StandardTestDispatcher(testScheduler))
+        reader.refresh()
+        runCurrent()
+        assertEquals(2, calls)
+        assertEquals(mapOf("vzhuh" to id), reader.index.value.byName)
+        reader.refresh()
+        runCurrent()
+        assertEquals(4, calls)
+        assertEquals(cached, cache.value)
+        assertEquals(id, reader.index.value["vzhuh"])
+    }
+
+    @Test fun invalidationsCoalesceAndRemovedEmojiDisappearFromDisk() = runTest {
+        val cache = Cache("broken")
+        val gate = CompletableDeferred<Unit>()
+        var calls = 0
+        val api = ChatHttp { _, _ ->
+            calls++
+            gate.await()
+            if (calls == 1) one else """[{"name":"vzhuh","id":"$id","delete_at":1}]"""
+        }
+        val reader = CustomEmojiReader(this, api, cache, {}, StandardTestDispatcher(testScheduler))
+        reader.refresh()
+        runCurrent()
+        repeat(4) { reader.refresh(force = true) }
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(2, calls)
+        assertTrue(reader.index.value.byName.isEmpty())
+        assertEquals(0, JSONObject(cache.value!!).length())
+    }
+
+    @Test fun failedSocketRefreshDoesNotSuppressRetriesAndInterruptedSaveIsRetried() = runTest {
+        var writes = 0
+        var calls = 0
+        val firstSave = CompletableDeferred<Unit>()
+        val cache = object : FeatureCache {
+            override suspend fun read(key: String) = null
+            override suspend fun write(key: String, data: String) {
+                if (++writes == 1) firstSave.await()
+            }
+            override suspend fun remove(key: String) {}
+        }
+        val api = ChatHttp { _, _ ->
+            when (++calls) {
+                1, 2 -> one
+                3 -> throw IOException()
+                else -> "[]"
+            }
+        }
+        val reader = CustomEmojiReader(this, api, cache, {}, StandardTestDispatcher(testScheduler))
+        reader.refresh()
+        runCurrent()
+        assertEquals(1, writes)
+        reader.pause()
+        reader.refresh()
+        runCurrent()
+        assertEquals(2, writes)
+        reader.refresh(force = true)
+        runCurrent()
+        assertEquals(id, reader.index.value["vzhuh"])
+        reader.refresh()
+        runCurrent()
+        assertEquals(4, calls)
+        assertNull(reader.index.value["vzhuh"])
+    }
+
+    @Test fun pauseCancelsLoadAndAuthFailuresAreDistinctFromDisabledFeature() = runTest {
+        var expired = false
+        val gate = CompletableDeferred<Unit>()
+        var status = 401
+        val api = ChatHttp { _, _ -> gate.await(); throw ChatHttpException(status) }
+        val cache = Cache("""{"vzhuh":"$id"}""")
+        val reader = CustomEmojiReader(this, api, cache, { expired = true }, StandardTestDispatcher(testScheduler))
+        reader.refresh()
+        runCurrent()
+        reader.pause()
+        gate.complete(Unit)
+        runCurrent()
+        assertFalse(expired)
+        assertEquals(id, reader.index.value["vzhuh"])
+        status = 501
+        reader.refresh()
+        runCurrent()
+        assertFalse(expired)
+        assertNull(reader.index.value["vzhuh"])
+        status = 401
+        reader.refresh(force = true)
+        runCurrent()
+        assertTrue(expired)
+    }
+
+    @Test fun imageIsResolvedByServerIdWithBoundedDecoding() {
+        assertEquals("/emoji/$id/image", MediaSize.Emoji.path(id))
+        assertEquals(1, MediaSize.Emoji.sample(128, 32))
+        assertEquals(2, MediaSize.Emoji.sample(256, 128))
+        assertNotEquals(MediaSize.Avatar.path(id), MediaSize.Emoji.path(id))
+    }
+}
