@@ -9,9 +9,14 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -109,6 +114,54 @@ class PeopleUiTest {
         }
     }
 
+    @Test fun profilePhotoOpensFullScreenAndReturnsToTheSamePerson() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val people = PeopleReader(scope, api, TypingSender(), {})
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val image = instrument.context.assets.open("preview.gif").use { it.readBytes() }
+        val photos = CopyOnWriteArrayList<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            photos += request.url.encodedPath
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
+                .message("Synthetic").body(image.toResponseBody()).build()
+        }.build()
+        ChatMedia.clear(instrument.targetContext)
+        val media = ChatMedia(instrument.targetContext, client, "fake") { error("Unexpected expiry") }
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalPeople provides people, LocalMedia provides media, LocalStrings provides UiStrings.English) {
+                    PeopleHost(directory, team) { error("Unexpected chat open") }
+                    PersonAvatar(alex, "Alex")
+                }
+            }
+            compose.onNodeWithTag("profile-photo").assertDoesNotExist()
+            compose.onNodeWithTag("profile-$alex").performClick()
+            compose.waitUntil(5000) { compose.onAllNodesWithTag("profile-photo").fetchSemanticsNodes().isNotEmpty() }
+            val photo = compose.onNodeWithTag("profile-photo")
+            val size = photo.getUnclippedBoundsInRoot()
+            photo.performClick()
+            val viewer = compose.onNodeWithTag("media-viewer").assertIsDisplayed()
+            val bounds = viewer.getUnclippedBoundsInRoot()
+            assertTrue(bounds.right - bounds.left > (size.right - size.left) * 2)
+            assertTrue(bounds.bottom - bounds.top > (size.bottom - size.top) * 2)
+            compose.onNodeWithTag("gallery").assertDoesNotExist()
+            compose.onNode(hasText("Close") and hasAnyAncestor(hasTestTag("media-viewer"))).performClick()
+            viewer.assertDoesNotExist()
+            compose.onNodeWithText("@alex").assertIsDisplayed()
+            photo.performClick()
+            viewer.performTouchInput { swipeDown() }
+            viewer.assertDoesNotExist()
+            compose.onNodeWithText("@alex").assertIsDisplayed()
+            assertEquals(listOf("/api/v4/users/$alex/image"), photos.toList())
+            assertFalse(requests.contains("/channels/direct"))
+        } finally {
+            scope.cancel()
+            media.close()
+            ChatMedia.clear(instrument.targetContext)
+        }
+    }
+
     @Test fun profileOpensExistingDirectAndOnlyExplicitConfirmationCreatesGroup() {
         val scope = CoroutineScope(Dispatchers.Main.immediate)
         val people = PeopleReader(scope, api, TypingSender(), {})
@@ -125,6 +178,7 @@ class PeopleUiTest {
             }
             compose.onNodeWithTag("profile-$alex").performClick()
             compose.waitUntil(5000) { compose.onAllNodesWithText("@alex").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("profile-photo").assertDoesNotExist()
             compose.onNodeWithText("On vacation").assertIsDisplayed()
             compose.onNodeWithTag("edit-profile").assertDoesNotExist()
             compose.onNodeWithText("Until ", substring = true).assertIsDisplayed()

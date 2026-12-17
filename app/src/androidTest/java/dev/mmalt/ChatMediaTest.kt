@@ -85,6 +85,23 @@ class ChatMediaTest {
         assertEquals(listOf("/api/v4/files/$id/preview"), paths.toList())
     }
 
+    @Test fun fullAvatarUsesOriginalCachedBytesWithoutConfusingFilesOrKeepingThumbnailsLarge() = runBlocking<Unit> {
+        assertNull(media.fullAvatar("../other"))
+        assertNull(media.fullAvatar(id))
+        assertTrue(paths.isEmpty())
+        val avatar = media.load(id, MediaSize.Avatar)!!
+        assertTrue(avatar.width <= 192)
+        val full = media.fullAvatar(id)!!
+        assertEquals(400, full.width)
+        assertEquals(100, full.height)
+        assertSame(avatar, media.cached(id, MediaSize.Avatar))
+        assertNull(media.cached(id, MediaSize.Original))
+        media.close()
+        assertNull(media.fullAvatar(id))
+        assertEquals(listOf("/api/v4/users/$id/image"), paths.toList())
+        assertTrue(authenticated.get())
+    }
+
     @Test fun thumbnailFallbackAndExplicitFullScreen() {
         code = { if (it.endsWith("/preview")) 400 else 200 }
         compose.setContent {

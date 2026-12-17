@@ -65,7 +65,7 @@ internal fun PersonAvatar(userId: String, name: String, size: Dp = 38.dp) {
 }
 
 @Composable
-internal fun AvatarPhoto(userId: String, name: String, size: Dp) {
+internal fun AvatarPhoto(userId: String, name: String, size: Dp, expandPhoto: Boolean = false) {
     val media = LocalMedia.current
     if (media == null || userId.isEmpty()) {
         Initials(name, userId, size)
@@ -74,8 +74,21 @@ internal fun AvatarPhoto(userId: String, name: String, size: Dp) {
     var bitmap by remember(media, userId) { mutableStateOf(media.cached(userId, MediaSize.Avatar)) }
     LaunchedEffect(media, userId) { bitmap = media.load(userId, MediaSize.Avatar) }
     val photo = bitmap
-    if (photo == null) Initials(name, userId, size)
-    else Image(photo.asImageBitmap(), LocalStrings.current.profilePhoto, Modifier.size(size).clip(CircleShape), contentScale = ContentScale.Crop)
+    if (photo == null) {
+        Initials(name, userId, size)
+        return
+    }
+    val modifier = Modifier.size(size).clip(CircleShape)
+    val action = if (!expandPhoto) modifier else key(media, userId) {
+        var open by remember { mutableStateOf(false) }
+        if (open) ViewerDialog({ open = false }) {
+            var picture by remember { mutableStateOf(photo) }
+            LaunchedEffect(photo) { picture = media.fullAvatar(userId) ?: photo }
+            ZoomablePicture(picture, null)
+        }
+        modifier.testTag("profile-photo").clickable(onClickLabel = LocalStrings.current.openImage) { open = true }
+    }
+    Image(photo.asImageBitmap(), LocalStrings.current.profilePhoto, action, contentScale = ContentScale.Crop)
 }
 
 @Composable
@@ -204,11 +217,35 @@ internal fun MediaViewer(
 ) {
     // Dialog installs its own Android URI handler. Keep the host's link policy.
     val openExternal = rememberExternalLink()
+    ViewerDialog(dismiss) { controls ->
+        val pager = rememberPagerState(initialPage = ids.indexOf(initial)) { ids.size }
+        HorizontalPager(pager, Modifier.fillMaxSize().testTag("gallery"), beyondViewportPageCount = 1,
+            key = { ids[it] }) { index ->
+            val id = ids[index]
+            val selected = index == pager.settledPage
+            val first = if (id == initial) preview else null
+            if (cardUrls) CardGalleryPage(media, id, first, selected, openExternal)
+            else GalleryPage(media, id, first, selected, neighbor = kotlin.math.abs(index - pager.settledPage) == 1)
+        }
+        if (!controls) return@ViewerDialog
+        if (ids.size > 1) Text("${pager.currentPage + 1} / ${ids.size}", color = Color.White,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp)
+                .background(Color.Black.copy(alpha = .65f), RoundedCornerShape(16.dp)).padding(horizontal = 8.dp, vertical = 4.dp))
+        if (!cardUrls) key(pager.currentPage) {
+            CompositionLocalProvider(LocalContentColor provides Color.White) {
+                SaveOriginal(ids[pager.currentPage], Modifier.align(Alignment.TopStart)
+                    .background(Color.Black.copy(alpha = .65f), RoundedCornerShape(22.dp)))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ViewerDialog(dismiss: () -> Unit, content: @Composable BoxScope.(Boolean) -> Unit) {
     Dialog(
         onDismissRequest = dismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        val pager = rememberPagerState(initialPage = ids.indexOf(initial)) { ids.size }
         var controls by remember { mutableStateOf(true) }
         val close by rememberUpdatedState(dismiss)
         val gestures = remember { ViewerGestures({ controls = !controls }, { close() }) }
@@ -216,26 +253,8 @@ internal fun MediaViewer(
             Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().testTag("media-viewer"),
             contentAlignment = Alignment.Center,
         ) {
-            HorizontalPager(pager, Modifier.fillMaxSize().testTag("gallery"), beyondViewportPageCount = 1,
-                key = { ids[it] }) { index ->
-                val id = ids[index]
-                val selected = index == pager.settledPage
-                val first = if (id == initial) preview else null
-                CompositionLocalProvider(LocalViewerGestures provides gestures) {
-                    if (cardUrls) CardGalleryPage(media, id, first, selected, openExternal)
-                    else GalleryPage(media, id, first, selected, neighbor = kotlin.math.abs(index - pager.settledPage) == 1)
-                }
-            }
+            CompositionLocalProvider(LocalViewerGestures provides gestures) { content(controls) }
             if (!controls) return@Box
-            if (ids.size > 1) Text("${pager.currentPage + 1} / ${ids.size}", color = Color.White,
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp)
-                    .background(Color.Black.copy(alpha = .65f), RoundedCornerShape(16.dp)).padding(horizontal = 8.dp, vertical = 4.dp))
-            if (!cardUrls) key(pager.currentPage) {
-                CompositionLocalProvider(LocalContentColor provides Color.White) {
-                    SaveOriginal(ids[pager.currentPage], Modifier.align(Alignment.TopStart)
-                        .background(Color.Black.copy(alpha = .65f), RoundedCornerShape(22.dp)))
-                }
-            }
             TextButton(onClick = dismiss, modifier = Modifier.align(Alignment.TopEnd)
                 .background(Color.Black.copy(alpha = .65f), RoundedCornerShape(22.dp))) {
                 Text(LocalStrings.current.close, color = Color.White)

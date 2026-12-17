@@ -236,7 +236,7 @@ internal fun EditPostDialog(editor: PostEditor, directory: Directory) {
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text(LocalStrings.current.editMessage, Modifier.weight(1f))
                 if (reader != null && !loading) key(edit.post.id) {
-                    UploadPicker(edit.canAttach && edit.files.size + items.size < MAX_ATTACHMENTS) {
+                    UploadPicker(edit.canAttach, MAX_ATTACHMENTS - edit.files.size - items.size) {
                         reader.addToEdit(edit.post.id, it, editor)
                     }
                 }

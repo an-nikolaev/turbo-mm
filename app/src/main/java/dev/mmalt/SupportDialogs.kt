@@ -60,6 +60,13 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.41.0")
+                Text(ui.channelText("Нажмите скрепку и выберите «Фото», «Видео» или «Файл». Можно выбрать несколько вложений сразу, в том числе при редактировании.",
+                    "Tap the paperclip and choose Photo, Video or File. Select several attachments at once, even when editing."))
+                Text(ui.channelText("Нажмите фото в профиле коллеги, чтобы открыть его на весь экран.",
+                    "Tap a colleague’s profile picture to view it full screen."))
+                Text(ui.channelText("Убрали всплывающее подтверждение отправки в чатах и тредах. Последнее сообщение остаётся видно.",
+                    "Sending a message or reply no longer covers it with a confirmation pop-up."))
                 ReleaseHeading("0.40.1")
                 Text(ui.channelText("В разборе непрочитанных виден весь текст сообщений. Работают форматирование и ссылки.",
                     "Catch up now shows full messages with formatting and clickable links."))

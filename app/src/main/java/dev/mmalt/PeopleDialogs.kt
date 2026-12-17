@@ -177,7 +177,7 @@ private fun ColumnScope.ProfileContent(people: PeopleReader, profile: PeopleDial
     val name = row?.name ?: people.name(id) ?: profile.name
     Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        PresenceAvatar(people, id, name, 80.dp, clickable = false)
+        PresenceAvatar(people, id, name, 80.dp, clickable = false, expandPhoto = true)
         val own = id == people.directory.selfId
         Text(if (own) ui.you else name, style = MaterialTheme.typography.titleLarge)
         if (own && name != ui.you) Text(name)

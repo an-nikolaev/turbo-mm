@@ -79,8 +79,6 @@ internal fun LanguageDialog(onDismiss: () -> Unit) {
 
 // Resolve asynchronous feedback when displayed, even if the language changed during a request.
 internal enum class Notice(private val ru: String, private val en: String) {
-    Sent("Сообщение отправлено", "Message sent"),
-    Replied("Ответ отправлен", "Reply sent"),
     Pending("Подождите, пока сохранится отметка", "Please wait while the read status is saved"),
     Unread("Отмечено непрочитанным", "Marked as unread"),
     UnreadFailed("Не удалось отметить непрочитанным", "Could not mark as unread"),

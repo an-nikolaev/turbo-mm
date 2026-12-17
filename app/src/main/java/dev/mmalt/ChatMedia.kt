@@ -314,6 +314,21 @@ internal class ChatMedia(
         }
     }
 
+    // Avatar thumbnails and profile photos come from the same endpoint. The disk
+    // cache holds the original bytes, even when the list bitmap was downsampled.
+    suspend fun fullAvatar(id: String): Bitmap? = withContext(Dispatchers.IO) {
+        if (closed || !validId.matches(id)) return@withContext null
+        val file = File(directory, "${MediaSize.Avatar}-$id")
+        try {
+            if (file.length() !in 1..MediaSize.Avatar.maxBytes.toLong()) return@withContext null
+            val bytes = file.readBytes()
+            currentCoroutineContext().ensureActive()
+            decode(bytes, MediaSize.Original).takeUnless { closed }
+        } catch (_: IOException) {
+            null
+        }
+    }
+
     private fun save(file: File, bytes: ByteArray) {
         synchronized(diskLock) {
             if (closed || (!directory.isDirectory && !directory.mkdirs())) return

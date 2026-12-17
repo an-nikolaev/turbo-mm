@@ -3,11 +3,14 @@ package dev.mmalt
 import android.content.ClipData
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.text.format.Formatter
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -71,41 +74,71 @@ internal fun uploadsPending(target: MessageTarget): Boolean {
 internal fun AttachmentButton(target: MessageTarget, draft: MessageDraft, composer: MessageComposer) {
     val reader = LocalAttachments.current ?: return
     key(target) {
-        UploadPicker(!draft.locked && draft.files.size < MAX_ATTACHMENTS) { reader.add(target, it, composer) }
+        val pending by reader.pending.collectAsStateWithLifecycle()
+        val uploading = pending.count { it.target == target && it.editId == null }
+        UploadPicker(!draft.locked, MAX_ATTACHMENTS - draft.files.size - uploading) {
+            reader.add(target, it, composer)
+        }
     }
 }
 
 @Composable
-internal fun UploadPicker(enabled: Boolean, add: (List<android.net.Uri>) -> Boolean) {
+internal fun UploadPicker(enabled: Boolean, remaining: Int, add: (List<Uri>) -> Boolean) {
     val context = LocalContext.current
     val ui = LocalStrings.current
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    fun selected(uris: List<Uri>) {
         if (uris.isNotEmpty() && !add(uris)) {
             val message = ui.fileLabel("Could not attach files. Up to 10 per message.", "Не удалось добавить файлы. Не более 10 на сообщение.")
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
     }
-    fun pickFiles() {
+    val documents = rememberLauncherForActivityResult(remember { ActivityResultContracts.OpenMultipleDocuments() }, ::selected)
+    val single = rememberLauncherForActivityResult(remember { PickVisualMedia() }) { uri ->
+        if (uri != null) selected(listOf(uri))
+    }
+    val multiple = rememberLauncherForActivityResult(
+        remember { ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACHMENTS) }, ::selected,
+    )
+    fun pickFiles(type: String) {
         try {
-            picker.launch(arrayOf("*/*"))
+            documents.launch(arrayOf(type))
         } catch (_: RuntimeException) {
             Toast.makeText(context, ui.fileLabel("File picker unavailable", "Выбор файла недоступен"), Toast.LENGTH_SHORT).show()
         }
     }
-    var menu by remember { mutableStateOf(false) }
+    fun pickMedia(type: PickVisualMedia.VisualMediaType) {
+        val request = PickVisualMediaRequest.Builder().setMediaType(type)
+        try {
+            if (remaining == 1) single.launch(request.build())
+            else multiple.launch(request.setMaxItems(remaining).build())
+        } catch (_: RuntimeException) {
+            // Some OEM pickers advertise support but reject the launch.
+            pickFiles(if (type == PickVisualMedia.ImageOnly) "image/*" else "video/*")
+        }
+    }
+    val available = enabled && remaining > 0
+    var menu by remember(available) { mutableStateOf(false) }
     Box {
         IconButton(
-            enabled = enabled,
+            enabled = available,
             colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
             modifier = Modifier.testTag("attach").semantics { contentDescription = ui.fileLabel("Attach files", "Прикрепить файлы") },
-            onClick = { if (context.clipHasImage()) menu = true else pickFiles() },
+            onClick = { menu = true },
         ) { Paperclip() }
         if (menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text(ui.mediaLabel("Paste image", "Вставить изображение")) },
+            DropdownMenuItem(text = { Text(ui.fileLabel("Photo", "Фото")) },
+                modifier = Modifier.testTag("attach-photo"),
+                onClick = { menu = false; pickMedia(PickVisualMedia.ImageOnly) })
+            DropdownMenuItem(text = { Text(ui.fileLabel("Video", "Видео")) },
+                modifier = Modifier.testTag("attach-video"),
+                onClick = { menu = false; pickMedia(PickVisualMedia.VideoOnly) })
+            DropdownMenuItem(text = { Text(ui.fileLabel("File", "Файл")) },
+                modifier = Modifier.testTag("attach-file"),
+                onClick = { menu = false; pickFiles("*/*") })
+            if (remember { context.clipHasImage() }) DropdownMenuItem(
+                text = { Text(ui.mediaLabel("Paste image", "Вставить изображение")) },
                 modifier = Modifier.testTag("paste-image"),
                 onClick = { menu = false; context.pasteImage(ui, add) })
-            DropdownMenuItem(text = { Text(ui.fileLabel("Attach files", "Прикрепить файлы")) },
-                onClick = { menu = false; pickFiles() })
         }
     }
 }

@@ -79,7 +79,10 @@ internal fun PeopleHost(directory: Directory, workspace: String?, onOpen: suspen
 }
 
 @Composable
-internal fun PresenceAvatar(people: PeopleReader, userId: String, name: String, size: Dp, clickable: Boolean = true) {
+internal fun PresenceAvatar(
+    people: PeopleReader, userId: String, name: String, size: Dp,
+    clickable: Boolean = true, expandPhoto: Boolean = false,
+) {
     val slot = remember(people, userId) { people.slot(userId) }
     DisposableEffect(people, slot) {
         people.observe(userId, slot)
@@ -90,7 +93,7 @@ internal fun PresenceAvatar(people: PeopleReader, userId: String, name: String, 
         role = Role.Button, onClickLabel = ui.peopleText("View profile", "Показать профиль"),
     ) { people.profile(userId, name) }
     Box(Modifier.size(size).then(action)) {
-        AvatarPhoto(userId, name, size)
+        AvatarPhoto(userId, name, size, expandPhoto = expandPhoto)
         slot.presence?.let { status ->
             val label = status.title(ui)
             Box(Modifier.align(Alignment.BottomEnd).size(if (size < 32.dp) 10.dp else 14.dp)

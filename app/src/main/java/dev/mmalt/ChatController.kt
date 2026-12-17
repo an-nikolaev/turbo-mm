@@ -166,7 +166,6 @@ internal class ChatController(
                 composer.sent.collect { sent ->
                     val target = sent.target
                     if (polling?.isActive != true) return@collect
-                    notices.tryEmit(if (target.rootId.isEmpty()) Notice.Sent else Notice.Replied)
                     val threads = features.threads
                     if (threads.state.value.rootId == target.rootId) threads.refresh()
                     if (current.selected?.id == target.channelId && !current.contextView) {
