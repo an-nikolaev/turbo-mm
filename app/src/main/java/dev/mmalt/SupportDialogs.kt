@@ -60,6 +60,11 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.47.0")
+                Text(ui.channelText("При стабильном соединении Turbo MM реже загружает весь список чатов. Новые сообщения и реакции по-прежнему приходят сразу.",
+                    "On a stable connection Turbo MM reloads the full chat list less often. New messages and reactions still arrive in real time."))
+                Text(ui.channelText("В настройках фоновой проверки можно выбрать 15, 30 или 60 минут. Более редкие проверки экономят трафик, но уведомления могут прийти позже.",
+                    "Choose 15, 30 or 60 minutes between background checks. Less frequent checks use less data but may delay notifications."))
                 ReleaseHeading("0.46.0")
                 Text(ui.channelText("В «Реакциях» видны выделения, код, подписи ссылок и эмодзи. Нажмите на текст, чтобы открыть оригинал.",
                     "Reactions now shows emphasis, code, link labels and emoji. Tap the text to open the original message."))

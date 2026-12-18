@@ -43,6 +43,62 @@ class SidebarTest {
         {"channel_id":"dm","msg_count":27,"mention_count":1}
     ]"""
 
+    @Test fun targetedActivityChecksIdentityAndDoesNotOverwriteNewerReadOrMute() = runTest {
+        val user = "u".repeat(26)
+        val id = "c".repeat(26)
+        val channel = first.copy(id = id)
+        val initial = Directory(listOf(channel, second), user, 1)
+        val storage = object : FeatureCache {
+            override suspend fun read(key: String): String? = null
+            override suspend fun write(key: String, data: String) {}
+            override suspend fun remove(key: String) {}
+        }
+        val calls = mutableListOf<String>()
+        val member = JSONObject("""{"channel_id":"$id","user_id":"$user","msg_count":99,"msg_count_root":49,
+            "mention_count":3,"mention_count_root":1,"last_viewed_at":60,"notify_props":{}}""")
+        val http = ChatHttp { path, _ ->
+            calls += path
+            when (path) {
+                "/channels/$id" -> """{"id":"$id","team_id":"$team","total_msg_count":104,
+                    "total_msg_count_root":51,"last_post_at":90}"""
+                "/channels/$id/members/$user" -> member.toString()
+                else -> error("Unexpected request")
+            }
+        }
+        val sidebar = SidebarReader(backgroundScope, http, storage, {}, StandardTestDispatcher(testScheduler))
+        sidebar.restore(initial)
+        runCurrent()
+        sidebar.markRead(second.id, 70)
+        val stream = sidebar.streamRevision
+        assertNull(sidebar.activity(initial, listOf("x".repeat(26))))
+        val rows = sidebar.activity(initial, listOf(id))!!
+        assertEquals(listOf("/channels/$id", "/channels/$id/members/$user"), calls)
+        val updated = initial.copy(channels = listOf(rows.single().channel, second))
+        assertEquals(channel.copy(updatedAt = 90, totalCount = 104, totalRootCount = 51), rows.single().channel)
+        assertTrue(sidebar.applyActivity(updated, rows, stream))
+        assertEquals(ChatBadge(2, 1, 60), sidebar.state.value.badges[id])
+        assertEquals(70L, sidebar.state.value.badges[second.id]?.lastViewedAt)
+        val stale = sidebar.activity(updated, listOf(id))!!
+        sidebar.markRead(id, 90)
+        assertFalse(sidebar.applyActivity(updated, stale, stream))
+        assertEquals(0L, sidebar.state.value.badges[id]?.unread)
+        val afterRead = sidebar.activity(updated, listOf(id))!!
+        sidebar.confirmedMute(user, id, true)
+        assertFalse(sidebar.applyActivity(updated, afterRead, stream))
+        assertTrue(sidebar.state.value.badges.getValue(id).muted)
+        val beforeRewind = sidebar.activity(updated, listOf(id))!!
+        sidebar.markUnread(rows.single().channel, UnreadEvent(user, 40, msgCountRoot = 47, mentionCountRoot = 2))
+        assertFalse(sidebar.applyActivity(updated, beforeRewind, stream))
+        assertEquals(4L, sidebar.state.value.badges[id]?.unread)
+        val beforeDisconnect = sidebar.activity(updated, listOf(id))!!
+        sidebar.resetStream()
+        assertFalse(sidebar.applyActivity(updated, beforeDisconnect, stream))
+        member.put("user_id", "other")
+        assertNull(sidebar.activity(updated, listOf(id)))
+        member.put("user_id", user).remove("mention_count_root")
+        assertNull(sidebar.activity(updated, listOf(id)))
+    }
+
     @Test fun manualOrderAndFavoritesTakePriorityOverDefaults() {
         val state = SidebarState(folders = sidebarFolders(team, "me", categories))
         val sections = sidebarSections(directory, state)

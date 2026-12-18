@@ -91,6 +91,30 @@ class BackgroundUnreadTest {
         assertThrows(IllegalArgumentException::class.java) { off.copy(direct = false, mentions = false) }
     }
 
+    @Test fun checkIntervalsDoNotChangeWhichDeliveriesAreNew() {
+        val baseline = parse(member(dm, 3), member(room, 1, "space"))
+        val now = parse(member(dm, 4), member(room, 1, "space"))
+        assertEquals(15, NotificationOptions().intervalMinutes)
+        for (interval in listOf(15, 30, 60)) {
+            val options = NotificationOptions(intervalMinutes = interval)
+            assertNull(backgroundNotice(baseline, baseline, options).target)
+            assertEquals(BackgroundDelta(1), backgroundNotice(baseline, now, options).delta)
+        }
+        for (interval in listOf(-1, 0, 14, 16, 90)) {
+            assertThrows(IllegalArgumentException::class.java) { NotificationOptions(intervalMinutes = interval) }
+        }
+    }
+
+    @Test fun partialReadMustLowerTheBaselineBeforeComparingTheNextDelivery() {
+        val before = parse(member(dm, 5))
+        val read = parse(member(dm, 1).put("last_viewed_at", 18))
+        val next = parse(member(dm, 2).put("last_viewed_at", 18).put("last_update_at", 25))
+        assertEquals(BackgroundDelta(), backgroundDelta(before, read))
+        assertEquals(BackgroundDelta(1), backgroundDelta(read, next))
+        val restored = NotificationOptions(intervalMinutes = 60)
+        assertNull(backgroundNotice(next, next, restored).target)
+    }
+
     @Test fun routeAndSummaryUseOnlyNewEnabledUnmutedDeliveries() {
         val previous = parse(member(dm, 2), member(room, 4, "space"))
         val latest = parse(member(dm, 4), member(room, 5, "space").put("last_update_at", 21),

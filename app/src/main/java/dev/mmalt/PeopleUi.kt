@@ -84,7 +84,8 @@ internal fun PresenceAvatar(
     clickable: Boolean = true, expandPhoto: Boolean = false,
 ) {
     val slot = remember(people, userId) { people.slot(userId) }
-    DisposableEffect(people, slot) {
+    // The chat remains composed behind a thread, including the participant faces.
+    if (LocalPreviewsVisible.current) DisposableEffect(people, slot) {
         people.observe(userId, slot)
         onDispose { people.release(slot) }
     }

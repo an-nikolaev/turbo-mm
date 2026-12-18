@@ -30,6 +30,22 @@ class ChatDatabaseTest {
 
     private fun post(id: String) = ChatPost(id, room.id, "author", "Synthetic $id", createdAt = 100)
 
+    @Test fun targetedActivityOnlyChangesExistingRowsForTheCurrentAccount() = runBlocking {
+        val local = cache as RoomChatCache
+        local.replaceDirectory(directory)
+        local.savePage(room.id, PostPage(listOf(post("one")), null), null, 55)
+        val changed = room.copy(updatedAt = 61, totalCount = 13)
+        assertEquals(false, local.saveActivity("other", listOf(changed)))
+        assertEquals(false, local.saveActivity("me", listOf(changed, changed.copy(id = "unknown"))))
+        assertEquals(directory, local.directory())
+        assertEquals(true, local.saveActivity("me", listOf(changed)))
+        assertEquals(directory.copy(channels = listOf(changed, direct)), local.directory())
+        assertEquals(listOf(post("one")), local.timeline(room.id).posts)
+        local.removeChannel(room.id)
+        assertEquals(false, local.saveActivity("me", listOf(changed)))
+        assertEquals(listOf(direct), local.directory().channels)
+    }
+
     private suspend fun latest(vararg ids: String, more: Boolean = true, time: Long = 50) {
         val page = PostPage(ids.map(::post), if (more) ids.last() else null)
         cache.savePage(room.id, page, null, time)

@@ -3,6 +3,7 @@ package dev.mmalt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
@@ -67,6 +68,90 @@ class CustomEmojiTest {
         offline.refresh()
         runCurrent()
         assertEquals(reader.index.value.byName, offline.index.value.byName)
+    }
+
+    @Test fun liveCatalogSkipsFullScansButHandlesEventsAndRestFallback() = runTest {
+        var calls = 0
+        val reader = CustomEmojiReader(this, ChatHttp { _, _ ->
+            if (++calls == 3) "[]" else one
+        }, Cache(), {}, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        reader.refresh(live = true)
+        runCurrent()
+        reader.refresh(live = true)
+        repeat(59) {
+            advanceTimeBy(60_000)
+            reader.refresh(live = true)
+            runCurrent()
+        }
+        assertEquals(1, calls)
+        advanceTimeBy(60_000)
+        reader.refresh(live = true)
+        runCurrent()
+        assertEquals(2, calls)
+        reader.refresh(force = true)
+        runCurrent()
+        assertNull(reader.index.value["vzhuh"])
+        reader.pause()
+        reader.refresh()
+        reader.refresh(live = true)
+        runCurrent()
+        assertEquals(3, calls)
+        advanceTimeBy(600_000)
+        reader.refresh()
+        runCurrent()
+        assertEquals(4, calls)
+        assertEquals(id, reader.index.value["vzhuh"])
+    }
+
+    @Test fun coldOfflineStartLetsTheLocalReadFinishWithoutStartingHttp() = runTest {
+        val saved = CompletableDeferred<String>()
+        var reads = 0
+        val cache = object : FeatureCache {
+            override suspend fun read(key: String): String { reads++; return saved.await() }
+            override suspend fun write(key: String, data: String) {}
+            override suspend fun remove(key: String) {}
+        }
+        var calls = 0
+        val reader = CustomEmojiReader(this, ChatHttp { _, _ -> calls++; "[]" },
+            cache, {}, StandardTestDispatcher(testScheduler))
+        reader.refresh()
+        runCurrent()
+        reader.disconnected()
+        saved.complete("""{"vzhuh":"$id"}""")
+        runCurrent()
+        assertEquals(1, reads)
+        assertEquals(0, calls)
+        assertEquals(id, reader.index.value["vzhuh"])
+        reader.refresh()
+        runCurrent()
+        assertEquals(1, calls)
+        assertNull(reader.index.value["vzhuh"])
+    }
+
+    @Test fun quickReturnKeepsTheShortDeadlineUntilATrulyLiveScan() = runTest {
+        for (pause in listOf(true, false)) {
+            var calls = 0
+            val reader = CustomEmojiReader(this, ChatHttp { _, _ -> if (++calls == 1) "[]" else one },
+                Cache(), {}, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+            reader.refresh(live = true)
+            runCurrent()
+            advanceTimeBy(60_000)
+            if (pause) reader.pause() else reader.disconnected(noNetwork = false)
+            advanceTimeBy(120_000)
+            reader.refresh()
+            reader.refresh(live = true)
+            runCurrent()
+            assertEquals(1, calls)
+            advanceTimeBy(420_000)
+            reader.refresh(live = true)
+            runCurrent()
+            assertEquals(2, calls)
+            assertEquals(id, reader.index.value["vzhuh"])
+            advanceTimeBy(600_000)
+            reader.refresh(live = true)
+            runCurrent()
+            assertEquals(2, calls)
+        }
     }
 
     @Test fun partialOrRepeatedPagesCannotDisplaceWorkingCatalog() = runTest {

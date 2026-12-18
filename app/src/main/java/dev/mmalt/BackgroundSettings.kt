@@ -39,14 +39,16 @@ internal fun BackgroundSettings() {
     val context = LocalContext.current
     val ui = LocalStrings.current
     var checked by remember(context) { mutableStateOf(BackgroundChecks.enabled(context)) }
+    var minutes by remember(context) { mutableIntStateOf(BackgroundChecks.options(context).intervalMinutes) }
     var waiting by rememberSaveable { mutableStateOf(false) }
     var details by rememberSaveable { mutableStateOf(false) }
     var issue by rememberSaveable { mutableStateOf<NotificationIssue?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, context) {
         val store = BackgroundChecks.prefs(context)
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, name ->
             checked = BackgroundChecks.enabled(context)
+            if (name == "interval" || !checked) minutes = BackgroundChecks.options(context).intervalMinutes
             if (!checked) details = false
         }
         store.registerOnSharedPreferenceChangeListener(listener)
@@ -104,8 +106,8 @@ internal fun BackgroundSettings() {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(ui.channelText("Фоновая проверка", "Background checks"))
             Text(ui.channelText(
-                "Личные сообщения и упоминания примерно раз в 15 минут. В спящем режиме возможны задержки. Проверки расходуют заряд батареи.",
-                "Check DMs and mentions about every 15 minutes. Android may delay checks during sleep. Uses extra battery.",
+                "Личные сообщения и упоминания примерно раз в $minutes минут. В спящем режиме возможны задержки. Проверки расходуют заряд батареи.",
+                "Check DMs and mentions about every $minutes minutes. Android may delay checks during sleep. Uses extra battery.",
             ), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
         Switch(checked, onCheckedChange = null, enabled = !waiting)
@@ -113,7 +115,7 @@ internal fun BackgroundSettings() {
     if (checked) {
         TextButton(onClick = { details = true }, modifier = Modifier.padding(horizontal = 12.dp)
             .testTag("notification-options")) {
-            Text(ui.channelText("Типы уведомлений, тихие часы и диагностика", "Alerts, quiet hours & diagnostics"))
+            Text(ui.channelText("Интервал, уведомления и тихие часы", "Interval, alerts & quiet hours"))
         }
         if (details) NotificationDetails { details = false }
     }
@@ -163,8 +165,10 @@ private fun NotificationDetails(dismiss: () -> Unit) {
     }
 
     fun save(value: NotificationOptions) {
-        BackgroundChecks.update(context, value)
-        options = value
+        if (BackgroundChecks.update(context, value)) options = value
+        else Toast.makeText(context, ui.channelText("Не удалось сохранить настройки уведомлений",
+            "Could not save notification settings"), Toast.LENGTH_SHORT).show()
+        status = BackgroundChecks.diagnostics(context)
     }
     fun time(minutes: Int) = String.format(ui.locale, "%02d:%02d", minutes / 60, minutes % 60)
     val result = when {
@@ -177,6 +181,7 @@ private fun NotificationDetails(dismiss: () -> Unit) {
             CheckResult.Baseline -> ui.channelText("Начальные счётчики сохранены", "Initial counts saved")
             CheckResult.Updated -> ui.channelText("Счётчики обновлены", "Counts updated")
             CheckResult.Quiet -> ui.channelText("Пропущено в тихие часы", "Skipped during quiet hours")
+            CheckResult.Foreground -> ui.channelText("Пропущено, приложение открыто", "Skipped while app was open")
             CheckResult.Blocked -> ui.channelText("Не было разрешения", "Permission was missing")
             CheckResult.Session -> ui.channelText("Сеанс недоступен", "Session unavailable")
             CheckResult.Network -> ui.channelText("Ошибка сети", "Network error")
@@ -191,6 +196,13 @@ private fun NotificationDetails(dismiss: () -> Unit) {
         title = { Text(ui.channelText("Уведомления", "Notifications")) },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                Text(ui.channelText("Интервал проверки", "Check interval"), style = MaterialTheme.typography.titleSmall)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (minutes in backgroundIntervals) FilterChip(options.intervalMinutes == minutes,
+                        onClick = { save(options.copy(intervalMinutes = minutes)) },
+                        label = { Text(ui.channelText("$minutes мин", "$minutes min")) },
+                        modifier = Modifier.testTag("notice-interval-$minutes").weight(1f))
+                }
                 AlertToggle(ui.channelText("Личные сообщения", "Direct messages"), "notice-direct",
                     options.direct, options.mentions) { save(options.copy(direct = it)) }
                 AlertToggle(ui.channelText("Упоминания", "Mentions"), "notice-mentions",

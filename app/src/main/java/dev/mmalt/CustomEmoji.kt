@@ -72,6 +72,7 @@ private fun transliterateEmoji(word: String) = buildString {
 private const val PAGE_SIZE = 200
 private const val CACHE_KEY = "emoji:custom"
 private const val REFRESH_INTERVAL = 10 * 60_000L
+private const val LIVE_REFRESH_INTERVAL = 60 * 60_000L
 
 /** Fetch sequentially, using one host slot. Only replace a cached index after the last page. */
 internal class CustomEmojiReader(
@@ -80,39 +81,73 @@ internal class CustomEmojiReader(
     private val cache: FeatureCache,
     private val expired: () -> Unit,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val changes = MutableStateFlow(CustomEmojiIndex.Empty)
     val index = changes.asStateFlow()
     private var request: Job? = null
+    private var restoring: Job? = null
     private var restored = false
     private var dirty = true
     private var needsSave = false
-    private var loadedAt = 0L
+    private var loadedAt: Long? = null
+    private var connection: Any? = null
+    private var covered = false
 
     fun pause() {
+        disconnected(noNetwork = false)
+        cancelFetch()
+        restoring?.cancel()
+        restoring = null
+    }
+
+    fun disconnected(noNetwork: Boolean = true) {
+        connection = null
+        covered = false
+        if (noNetwork) {
+            cancelFetch()
+            // A cold start without a route still needs the on-device catalog.
+            restore()
+        }
+    }
+
+    private fun cancelFetch() {
         if (request?.isActive == true) dirty = true
         request?.cancel()
         request = null
     }
 
-    fun refresh(force: Boolean = false) {
-        if (force) dirty = true
-        if (request?.isActive == true || !dirty && System.currentTimeMillis() - loadedAt in 0 until REFRESH_INTERVAL) return
-        request = scope.launch {
-            if (!restored) {
-                try {
-                    withContext(io) {
-                        val data = cache.read(CACHE_KEY)?.let(::JSONObject) ?: return@withContext null
-                        CustomEmojiIndex(data.keys().asSequence().associateWith { data.getString(it) })
-                    }?.let { changes.value = it }
-                } catch (e: Exception) {
-                    currentCoroutineContext().ensureActive()
-                }
-                restored = true
+    private fun restore() {
+        if (restored || restoring?.isActive == true) return
+        restoring = scope.launch {
+            try {
+                withContext(io) {
+                    val data = cache.read(CACHE_KEY)?.let(::JSONObject) ?: return@withContext null
+                    CustomEmojiIndex(data.keys().asSequence().associateWith { data.getString(it) })
+                }?.let { changes.value = it }
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
             }
+            restored = true
+        }
+    }
+
+    fun refresh(force: Boolean = false, live: Boolean = false) {
+        if (live && connection == null) connection = Any()
+        if (force) dirty = true
+        if (request?.isActive == true) return
+        // A live connection delivers additions and deletions immediately. A full scan
+        // can span many pages, so only run an occasional safety check in between.
+        val interval = if (live && covered) LIVE_REFRESH_INTERVAL else REFRESH_INTERVAL
+        val last = loadedAt
+        if (!dirty && last != null && now() - last in 0 until interval) return
+        restore()
+        request = scope.launch {
+            restoring?.join()
             do {
                 dirty = false
-                loadedAt = 0L
+                loadedAt = null
+                val startedOn = connection
                 val fresh = try {
                     withContext(io) { fetch() }
                 } catch (e: Exception) {
@@ -123,7 +158,9 @@ internal class CustomEmojiReader(
                         else -> continue
                     }
                 }
-                loadedAt = System.currentTimeMillis()
+                loadedAt = now()
+                // A reconnect during pagination can miss a change to an earlier page.
+                covered = startedOn != null && startedOn === connection
                 if (withContext(io) { changes.value.byName != fresh.byName }) {
                     changes.value = fresh
                     needsSave = true

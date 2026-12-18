@@ -23,7 +23,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
 
-internal enum class CheckResult { Baseline, Updated, Quiet, Blocked, Session, Network, Server, Incomplete, Failed }
+internal enum class CheckResult { Baseline, Updated, Quiet, Foreground, Blocked, Session, Network, Server, Incomplete, Failed }
 
 internal data class CheckDiagnostics(
     val result: CheckResult?, val attemptedAt: Long, val successfulAt: Long, val scheduled: Boolean,
@@ -43,9 +43,8 @@ internal object BackgroundChecks {
     private const val TAP = "dev.mmalt.OPEN_NEW_MESSAGE"
     private const val KEY = "one_time"
     private const val TARGET = "destination"
-    private const val INTERVAL = 15L * 60 * 1000
     private val serial = Mutex()
-    private var foreground = false
+    @Volatile private var foreground = false
 
     internal fun prefs(context: Context) = context.getSharedPreferences("background-checks", Context.MODE_PRIVATE)
     internal fun strings(context: Context): UiStrings {
@@ -59,25 +58,55 @@ internal object BackgroundChecks {
     fun options(context: Context): NotificationOptions = with(prefs(context)) {
         runCatching {
             NotificationOptions(getBoolean("direct", true), getBoolean("mentions", true),
-                getBoolean("quiet", false), getInt("start", 1320), getInt("end", 480))
+                getBoolean("quiet", false), getInt("start", 1320), getInt("end", 480),
+                getInt("interval", 15).takeIf { it in backgroundIntervals } ?: 15)
         }.getOrDefault(NotificationOptions())
     }
 
     private fun SharedPreferences.Editor.withOptions(value: NotificationOptions) =
         putBoolean("direct", value.direct).putBoolean("mentions", value.mentions)
             .putBoolean("quiet", value.quiet).putInt("start", value.start).putInt("end", value.end)
+            .putInt("interval", value.intervalMinutes)
+
+    private fun job(context: Context, id: Int, generation: String) =
+        JobInfo.Builder(id, ComponentName(context, UnreadJobService::class.java))
+            .setExtras(PersistableBundle().apply { putString(GENERATION, generation) })
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setPersisted(true)
+
+    private fun schedule(context: Context, jobs: JobScheduler, generation: String, value: NotificationOptions): Boolean {
+        val periodic = job(context, PERIODIC, generation).setPeriodic(value.intervalMinutes * 60_000L).build()
+        return jobs.schedule(periodic) == JobScheduler.RESULT_SUCCESS
+    }
 
     @Synchronized
-    fun update(context: Context, value: NotificationOptions) {
-        if (!enabled(context)) return
-        prefs(context).edit().withOptions(value).remove(KEY).remove(TARGET).apply()
-        context.getSystemService(NotificationManager::class.java)?.cancel(NOTICE)
+    fun update(context: Context, value: NotificationOptions): Boolean {
+        val store = prefs(context)
+        val generation = store.getString(GENERATION, null) ?: return false
+        val old = options(context)
+        if (old == value) return true
+        if (old.intervalMinutes != value.intervalMinutes) {
+            // Replace only the periodic job. Keep the current snapshot and any pending first or manual check.
+            val jobs = context.getSystemService(JobScheduler::class.java) ?: return false
+            if (!runCatching { schedule(context, jobs, generation, value) }.getOrDefault(false)) {
+                runCatching { jobs.getPendingJob(PERIODIC) != null || schedule(context, jobs, generation, old) }
+                return false
+            }
+        }
+        val edit = store.edit().withOptions(value)
+        if (value != old.copy(intervalMinutes = value.intervalMinutes)) {
+            edit.remove(KEY).remove(TARGET)
+            context.getSystemService(NotificationManager::class.java)?.cancel(NOTICE)
+        }
+        edit.apply()
+        return true
     }
 
     fun diagnostics(context: Context): CheckDiagnostics = with(prefs(context)) {
         val scheduled = runCatching {
-            context.getSystemService(JobScheduler::class.java)?.getPendingJob(PERIODIC)
-                ?.extras?.getString(GENERATION) == getString(GENERATION, null) && contains(GENERATION)
+            val job = context.getSystemService(JobScheduler::class.java)?.getPendingJob(PERIODIC)
+            job != null && contains(GENERATION) && job.extras.getString(GENERATION) == getString(GENERATION, null) &&
+                job.intervalMillis == options(context).intervalMinutes * 60_000L
         }.getOrDefault(false)
         CheckDiagnostics(CheckResult.entries.find { it.name == getString("result", null) },
             getLong("attempt", 0), getLong("last", 0), scheduled)
@@ -110,19 +139,15 @@ internal object BackgroundChecks {
         val notifications = context.getSystemService(NotificationManager::class.java) ?: return false
         if (!allowed(context)) return false
         val generation = UUID.randomUUID().toString()
-        val service = ComponentName(context, UnreadJobService::class.java)
-        fun job(id: Int) = JobInfo.Builder(id, service)
-            .setExtras(PersistableBundle().apply { putString(GENERATION, generation) })
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-            .setPersisted(true)
+        val value = options(context)
         try {
             val name = strings(context).channelText("Личные сообщения и упоминания", "Direct messages and mentions")
             notifications.createNotificationChannel(NotificationChannel(CHANNEL, name, NotificationManager.IMPORTANCE_DEFAULT))
             if (!allowed(context)) return false
-            prefs(context).edit().clear().withOptions(options(context)).putString(GENERATION, generation).apply()
+            prefs(context).edit().clear().withOptions(value).putString(GENERATION, generation).apply()
             // The initial snapshot is silent. Otherwise the first scheduled run would miss the first interval.
-            if (jobs.schedule(job(PERIODIC).setPeriodic(INTERVAL).build()) == JobScheduler.RESULT_SUCCESS &&
-                jobs.schedule(job(INITIAL).setMinimumLatency(0).build()) == JobScheduler.RESULT_SUCCESS) return true
+            if (schedule(context, jobs, generation, value) &&
+                jobs.schedule(job(context, INITIAL, generation).setMinimumLatency(0).build()) == JobScheduler.RESULT_SUCCESS) return true
         } catch (_: RuntimeException) {
             // A device may restrict scheduling. Roll back both jobs and the opt-in together.
         }
@@ -158,19 +183,26 @@ internal object BackgroundChecks {
         if (store.getString(GENERATION, null) == generation) store.edit().result(result).apply()
     }
 
-    suspend fun run(context: Context, params: JobParameters) = serial.withLock {
-        val generation = params.extras.getString(GENERATION) ?: return@withLock
+    suspend fun run(context: Context, params: JobParameters) {
+        val generation = params.extras.getString(GENERATION) ?: return
+        check(context, generation, params.jobId == INITIAL, params.extras.getBoolean(MANUAL, false))
+    }
+
+    internal suspend fun check(
+        context: Context, generation: String, initial: Boolean, manual: Boolean,
+        load: () -> ServerSession? = { SessionStore(context).load() },
+        fetch: suspend (ServerSession) -> List<BackgroundUnread> = ::fetchBackgroundUnread,
+    ) = serial.withLock {
         val store = prefs(context)
         if (!active(context, generation)) {
             record(store, generation, CheckResult.Blocked)
             return@withLock
         }
-        val manual = params.extras.getBoolean(MANUAL, false)
         if (!manual && store.contains("snapshot") && options(context).silent()) {
             record(store, generation, CheckResult.Quiet)
             return@withLock
         }
-        val session = runCatching { SessionStore(context).load() }.getOrNull()
+        val session = runCatching { load() }.getOrNull()
         if (session == null) {
             record(store, generation, CheckResult.Session)
             return@withLock
@@ -178,12 +210,19 @@ internal object BackgroundChecks {
         // A new login or server must never inherit counts from the previous one.
         val owner = session.backgroundOwner()
         val previous = if (store.getString("owner", null) == owner)
-            decodeBackgroundUnread(store.getString("snapshot", null)) else null
-        if (!manual && previous != null && (params.jobId == INITIAL ||
-            System.currentTimeMillis() - store.getLong("last", 0) in 0L until 60_000L)) return@withLock
+            decodeBackgroundUnread(store.getString("snapshot", null))?.takeIf { it.isNotEmpty() } else null
+        if (!manual && previous != null) {
+            if (initial || System.currentTimeMillis() - store.getLong("last", 0) in 0L until 60_000L) return@withLock
+            // A partial read can lower the baseline and reveal a later delivery (5 -> 1 -> 2).
+            // Keep tracking muted and disabled categories too, since their settings can change.
+            if (foreground && previous.all { it.direct == 0L && it.mentions == 0L }) {
+                record(store, generation, CheckResult.Foreground)
+                return@withLock
+            }
+        }
         if (!active(context, generation)) return@withLock
         val rows = try {
-            fetchBackgroundUnread(session)
+            fetch(session)
         } catch (e: ChatHttpException) {
             if (e.status == 401) synchronized(this) {
                 if (store.getString(GENERATION, null) == generation) disable(context)

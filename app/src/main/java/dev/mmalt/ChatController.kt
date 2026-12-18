@@ -55,6 +55,7 @@ internal class ChatController(
     private var polling: Job? = null
     private var noNetwork = false
     private var directoryJob: Job? = null
+    private var partialDirectory = false
     private var peers: Job? = null
     private var latest: Job? = null
     private var older: Job? = null
@@ -186,28 +187,32 @@ internal class ChatController(
     fun resume() {
         if (polling?.isActive == true) return
         noNetwork = false
-        refreshDirectory()
-        features?.threads?.refresh()
-        features?.bookmarks?.refresh()
-        features?.channelInfo?.refresh()
+        features?.people?.disconnected(false)
         features?.search?.resume()
         features?.feed?.resume()
-        features?.workspaces?.resume()
-        features?.emojis?.refresh()
-        current.selected?.let { refreshPosts(it.id, readCache = current.timeline.fetchedAt == 0L) }
+        // Cached rows stay interactive. On a warm return let a fast socket connect before
+        // taking the REST snapshot, so we need only one pass to cover the time away.
+        val warm = events != null && current.directory.selfId.isNotBlank() && current.directorySync.issue == null
+        if (!warm) syncOnResume()
         polling = scope.launch {
-            if (events != null) launch { listen(events) }
+            if (events != null) launch { listen(events, warm) }
             var ticks = 0
             while (true) {
                 delay(15_000)
                 if (noNetwork) continue
-                val reconcile = ++ticks % 4 == 0
-                if (reconcile) features?.emojis?.refresh()
-                if (reconcile) features?.feed?.refresh()
+                val minute = ++ticks % 4 == 0
+                val live = current.connected
+                val reconcile = if (live) ticks % 20 == 0 else minute
+                if (minute) {
+                    features?.emojis?.refresh(live = live)
+                    features?.feed?.refresh()
+                }
                 if (reconcile) features?.channelInfo?.refresh()
-                if (reconcile || !current.connected) features?.workspaces?.refresh()
-                if (!current.connected || reconcile || current.timelineSync.issue != null) {
+                if (reconcile || !live) features?.workspaces?.refresh()
+                if (!live || reconcile || current.timelineSync.issue != null) {
                     if (!current.contextView) current.selected?.let { refreshPosts(it.id) }
+                }
+                if (!live || reconcile || (minute && features?.threads?.state?.value?.issue != null)) {
                     features?.threads?.refresh()
                 }
                 if (reconcile || current.directorySync.issue != null) refreshDirectory()
@@ -215,8 +220,27 @@ internal class ChatController(
         }
     }
 
-    private suspend fun listen(events: Flow<LiveEvent>) = kotlinx.coroutines.coroutineScope {
+    private fun syncOnResume() {
+        refreshDirectory()
+        features?.threads?.refresh()
+        features?.bookmarks?.refresh()
+        features?.channelInfo?.refresh()
+        features?.workspaces?.resume()
+        features?.emojis?.refresh(live = current.connected)
+        current.selected?.let { refreshPosts(it.id, readCache = current.timeline.fetchedAt == 0L) }
+    }
+
+    private suspend fun listen(events: Flow<LiveEvent>, warm: Boolean) = kotlinx.coroutines.coroutineScope {
+        var waiting = warm
+        val fallback = if (warm) launch {
+            delay(500)
+            if (!noNetwork) {
+                waiting = false
+                syncOnResume()
+            }
+        } else null
         var directoryUpdate: Job? = null
+        val dirty = mutableSetOf<String?>()
         var cooldown: Job? = null
         var postsUpdate: Job? = null
         var threadUpdate: Job? = null
@@ -236,15 +260,28 @@ internal class ChatController(
                         val restored = routeSeen && event.available
                         routeSeen = true
                         noNetwork = !event.available
-                        if (noNetwork) warming?.cancel()
+                        if (noNetwork || restored) features?.emojis?.disconnected(noNetwork)
+                        if (noNetwork) {
+                            warming?.cancel()
+                            features?.feed?.pause()
+                            if (waiting) current = current.copy(directorySync = SyncState(issue = SyncIssue.Offline))
+                        }
                         if (restored) {
                             // REST may be reachable even when a proxy blocks WebSockets.
-                            refreshDirectory(quiet = true)
-                            if (!current.contextView) current.selected?.let { refreshPosts(it.id) }
-                            features?.threads?.refresh()
+                            features?.feed?.resume()
+                            if (waiting) {
+                                waiting = false
+                                fallback?.cancel()
+                                syncOnResume()
+                            } else {
+                                features?.emojis?.refresh()
+                                refreshDirectory(quiet = true)
+                                if (!current.contextView) current.selected?.let { refreshPosts(it.id) }
+                                features?.threads?.refresh()
+                            }
                         }
-                    }
-                    features?.people?.clearTyping()
+                    } else features?.emojis?.disconnected(noNetwork)
+                    features?.people?.disconnected(noNetwork)
                     features?.sidebar?.resetStream()
                     current = current.copy(connected = false)
                     return@collect
@@ -256,7 +293,14 @@ internal class ChatController(
                     postPreviews.clear()
                     linkHistory.invalidate(null, null)
                     current = current.copy(connected = true)
-                    features?.emojis?.refresh()
+                    if (waiting) {
+                        waiting = false
+                        fallback?.cancel()
+                        val inFlight = directoryJob?.isActive == true || latest?.isActive == true
+                        syncOnResume()
+                        if (!inFlight) return@collect
+                    }
+                    features?.emojis?.refresh(live = true)
                     features?.feed?.refresh()
                     // Changes between starting the initial REST request and receiving hello
                     // were not delivered to this socket. Reconcile on the first hello too.
@@ -332,11 +376,22 @@ internal class ChatController(
             if (change.unread != null && change.channelId != null) {
                 markedUnread(change.channelId, change.unread)
             }
-            if (directoryUpdate?.isActive != true) directoryUpdate = launch {
+            // A reaction changes the post, not channel membership, ordering or unread
+            // counters. Keep processing it for the feed, open timeline and thread.
+            val refreshList = change.reaction == null || change.folders || change.unread != null || change.postChange != null
+            if (refreshList && dirty.size < 3) dirty += change.channelId
+            if (refreshList && directoryUpdate?.isActive != true) directoryUpdate = launch {
                 // A busy server may produce hundreds of signals between two slow REST responses.
                 if (!folders && cooldown?.isActive == true) cooldown?.join() else delay(2_500)
                 directoryJob?.join()
-                refreshDirectory(includeFolders = folders, quiet = true)
+                if (noNetwork) {
+                    dirty.clear()
+                    folders = false
+                    return@launch
+                }
+                val targets = if (!folders && null !in dirty && dirty.size <= 2) dirty.filterNotNull() else emptyList()
+                dirty.clear()
+                refreshDirectory(includeFolders = folders, quiet = true, targets = targets)
                 folders = false
                 cooldown?.cancel()
                 // The cooldown belongs to the connection. A child of directoryUpdate would
@@ -349,7 +404,7 @@ internal class ChatController(
                 postsUpdate = launch {
                     delay(180)
                     latest?.join()
-                    if (!current.contextView) current.selected?.let { refreshPosts(it.id) }
+                    if (!noNetwork && !current.contextView) current.selected?.let { refreshPosts(it.id) }
                 }
             }
             val threads = features?.threads
@@ -357,7 +412,7 @@ internal class ChatController(
                 change.affects(threads.state.value) && threadUpdate?.isActive != true) {
                 threadUpdate = launch {
                     delay(if (threads.state.value.rootId == null) 2_500 else 500)
-                    threads.refresh()
+                    if (!noNetwork) threads.refresh()
                 }
             }
         }
@@ -373,7 +428,7 @@ internal class ChatController(
         rememberScroll()
         warming?.cancel()
         polling?.cancel()
-        features?.people?.clearTyping()
+        features?.people?.disconnected(true)
         features?.sidebar?.pause()
         features?.threads?.pause()
         features?.bookmarks?.pause()
@@ -971,8 +1026,41 @@ internal class ChatController(
         features?.feed?.updateDirectory(directory)
     }
 
-    private fun refreshDirectory(includeFolders: Boolean = true, quiet: Boolean = false) {
-        if (directoryJob?.isActive == true) return
+    private suspend fun refreshActivity(ids: List<String>, stream: Long): Boolean {
+        val sidebar = features?.sidebar ?: return false
+        val directory = current.directory
+        val rows = sidebar.activity(directory, ids) ?: return false
+        if (sidebar.streamRevision != stream) return false
+        val byId = rows.associate { it.channel.id to it.channel }
+        val changed = directory.channels.mapNotNull { old -> byId[old.id]?.takeIf { it != old } }
+        if (changed.isNotEmpty()) {
+            val channels = directory.channels.map { byId[it.id] ?: it }
+                .sortedWith(compareByDescending<ChatChannel> { it.updatedAt }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+                    .thenBy { it.id })
+            val saved = local {
+                if (this is RoomChatCache) saveActivity(directory.selfId, changed)
+                else {
+                    replaceDirectory(directory.copy(channels = channels))
+                    true
+                }
+            }
+            if (!saved) return false
+            val updated = current.directory.copy(channels = channels)
+            current = current.copy(directory = updated, selected = byId[current.selected?.id] ?: current.selected)
+            updateReaders(updated, online = true)
+        }
+        return sidebar.applyActivity(current.directory, rows, stream)
+    }
+
+    private fun refreshDirectory(
+        includeFolders: Boolean = true, quiet: Boolean = false, targets: List<String> = emptyList(),
+    ) {
+        // Manual refresh and reconnect must not be swallowed by a targeted request.
+        if (directoryJob?.isActive == true) {
+            if (!partialDirectory || targets.isNotEmpty()) return
+            directoryJob?.cancel()
+        }
+        partialDirectory = targets.isNotEmpty() && !includeFolders && current.directorySync.issue == null
         if (!quiet) current = current.copy(directorySync = SyncState(refreshing = true))
         directoryJob = scope.launch {
             try {
@@ -986,6 +1074,8 @@ internal class ChatController(
                     }
                 }
                 val stream = features?.sidebar?.streamRevision?.takeIf { current.connected }
+                if (partialDirectory && stream != null && refreshActivity(targets, stream)) return@launch
+                partialDirectory = false
                 val fresh = withContext(io) { source.directory() }
                 val updated = local {
                     replaceDirectory(fresh)

@@ -250,9 +250,11 @@ internal fun sidebarFolders(team: String, user: String, data: String): List<Side
 private fun ChatChannel.useRoots(hasRootCount: Boolean) =
     hasRootCount && (totalRootCount > 0 || totalCount == 0L)
 
-internal fun sidebarBadges(team: String, directory: Directory, data: String): Map<String, ChatBadge> {
+internal fun sidebarBadges(team: String, directory: Directory, data: String): Map<String, ChatBadge> =
+    sidebarBadges(team, directory, JSONArray(data))
+
+private fun sidebarBadges(team: String, directory: Directory, members: JSONArray): Map<String, ChatBadge> {
     val channels = directory.channels.associateBy { it.id }
-    val members = JSONArray(data)
     return buildMap {
         for (i in 0 until members.length()) {
             val member = members.getJSONObject(i)
@@ -274,6 +276,8 @@ internal fun sidebarBadges(team: String, directory: Directory, data: String): Ma
         }
     }
 }
+
+internal data class ChannelActivity(val channel: ChatChannel, val badge: ChatBadge?, val before: ChatBadge?)
 
 /** All mutable state is confined to the session's main scope. Network and storage are independent. */
 internal class SidebarReader(
@@ -313,6 +317,67 @@ internal class SidebarReader(
 
     fun baseline(directory: Directory, revision: Long) {
         if (revision == streamRevision && directory.selfId == account) live.baseline(directory)
+    }
+
+    // For a small burst in known channels, fetch just the two halves of each badge.
+    // A missing membership, incomplete response or unknown channel needs the full snapshot.
+    suspend fun activity(directory: Directory, ids: List<String>): List<ChannelActivity>? {
+        val user = directory.selfId
+        if (user != account || !teamIdPattern.matches(user) || ids.size !in 1..2) return null
+        val channels = ids.map { id ->
+            if (!teamIdPattern.matches(id)) return null
+            directory.channels.firstOrNull { it.id == id } ?: return null
+        }
+        startup?.join()
+        refreshJob?.join()
+        val before = changes.value.badges
+        return withContext(io) {
+            channels.map { channel ->
+                async {
+                    val id = channel.id
+                    val updated = request("/channels/$id") { body ->
+                        val row = JSONObject(body)
+                        require(row.getString("id") == id && row.optLong("delete_at") == 0L)
+                        require(row.optString("team_id") == channel.teamId)
+                        val all = row.getLong("total_msg_count")
+                        val roots = if (channel.totalRootCount > 0) row.getLong("total_msg_count_root")
+                            else row.optLong("total_msg_count_root")
+                        val last = row.getLong("last_post_at")
+                        require(all >= 0 && roots >= 0 && last >= 0)
+                        channel.copy(updatedAt = last.takeIf { it > 0 } ?: row.getLong("create_at"),
+                            totalCount = all, totalRootCount = roots)
+                    } ?: return@async null
+                    request("/channels/$id/members/$user") { body ->
+                        val member = JSONObject(body)
+                        require(member.getString("user_id") == user && member.getString("channel_id") == id)
+                        require(member.optJSONObject("notify_props") != null && member.getLong("last_viewed_at") >= 0)
+                        require(member.getLong("msg_count") >= 0 && member.getLong("mention_count") >= 0)
+                        if (updated.totalRootCount > 0 || member.has("msg_count_root") || member.has("mention_count_root")) {
+                            require(member.getLong("msg_count_root") >= 0 && member.getLong("mention_count_root") >= 0)
+                        }
+                        val badge = sidebarBadges(channel.teamId, Directory(listOf(updated), user), JSONArray().put(member))[id]
+                        ChannelActivity(updated, badge, before[id])
+                    }
+                }
+            }.awaitAll().filterNotNull().takeIf { it.size == channels.size }
+        }
+    }
+
+    fun applyActivity(directory: Directory, rows: List<ChannelActivity>, revision: Long): Boolean {
+        val old = changes.value
+        if (revision != streamRevision || account != directory.selfId || refreshJob?.isActive == true ||
+            rows.any { old.badges[it.channel.id] != it.before }) return false
+        val badges = old.badges.toMutableMap()
+        for ((channel, badge) in rows) {
+            if (badge == null) badges.remove(channel.id) else badges[channel.id] = badge
+        }
+        val limits = rows.fold(old.membership) { result, (channel, badge) ->
+            val proof = result[channel.id]
+            if (proof != null && (badge == null || !proof.applies(channel, badge))) result - channel.id else result
+        } + live.limits(directory, badges)
+        if (badges != old.badges || limits != old.membership) publish(old.copy(badges = badges, membership = limits))
+        checkMembership(directory)
+        return true
     }
 
     fun restore(directory: Directory) {

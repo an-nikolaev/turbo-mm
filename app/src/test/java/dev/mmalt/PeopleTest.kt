@@ -450,6 +450,109 @@ class PeopleTest {
         assertTrue(reader.typists.isEmpty())
     }
 
+    @Test fun liveConnectionUsesPushAndOccasionalSafetyChecksForVisibleUsers() = runTest {
+        val reader = PeopleReader(backgroundScope, account {
+            when (it.url.encodedPath) {
+                "/api/v4/users/status/ids" -> """[{"user_id":"$alex","status":"online"}]"""
+                "/api/v4/users/ids" -> "[$user]"
+                else -> error("Unexpected request")
+            }
+        }, TypingSender(), {}, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        fun counts() = requests.count { it.url.encodedPath.endsWith("/status/ids") } to
+            requests.count { it.url.encodedPath.endsWith("/users/ids") }
+        val slot = reader.slot(alex)
+        reader.observe(alex, slot, custom = true)
+        backgroundScope.launch { reader.refreshWhileVisible() }
+        backgroundScope.launch { reader.refreshProfiles() }
+        advanceTimeBy(1_000)
+        assertEquals(1 to 1, counts())
+        reader.reconnected()
+        val status = UserStatus("coffee", "Break", null)
+        reader.onEvent(PeopleEvent.Profile(alex, status))
+        reader.onEvent(PeopleEvent.Status(alex, Presence.Away))
+        advanceTimeBy(119_000)
+        assertEquals(1 to 1, counts())
+        assertEquals(Presence.Away, slot.presence)
+        assertEquals(status, slot.custom)
+        advanceTimeBy(2_000)
+        assertEquals(2 to 1, counts())
+        assertEquals(Presence.Online, slot.presence)
+        advanceTimeBy(775_000)
+        assertEquals(8 to 1, counts())
+        advanceTimeBy(6_000)
+        assertEquals(8 to 2, counts())
+        assertNull(slot.custom)
+    }
+
+    @Test fun quickReturnDoesNotExtendPrePauseStatusesAsLive() = runTest {
+        var profiles = 0
+        var presence = 0
+        val reader = PeopleReader(backgroundScope, account {
+            if (it.url.encodedPath.endsWith("/status/ids")) {
+                val value = if (++presence == 1) "online" else "away"
+                """[{"user_id":"$alex","status":"$value"}]"""
+            } else {
+                val emoji = if (++profiles == 1) "coffee" else "wave"
+                """[{"id":"$alex","username":"alex","props":{"customStatus":{"emoji":"$emoji"}}}]"""
+            }
+        }, TypingSender(), {}, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        val slot = reader.slot(alex)
+        reader.observe(alex, slot, custom = true)
+        reader.reconnected()
+        backgroundScope.launch { reader.refreshWhileVisible() }
+        backgroundScope.launch { reader.refreshProfiles() }
+        advanceTimeBy(2_000)
+        reader.disconnected(true)
+        advanceTimeBy(5_000)
+        reader.disconnected(false)
+        reader.reconnected()
+        advanceTimeBy(2_000)
+        assertEquals(1 to 1, presence to profiles)
+        assertEquals(Presence.Online, slot.presence)
+        assertEquals("coffee", slot.custom?.emoji)
+        advanceTimeBy(23_000)
+        assertEquals(Presence.Away, slot.presence)
+        assertEquals(2 to 1, presence to profiles)
+        advanceTimeBy(270_000)
+        assertEquals(2, profiles)
+        assertEquals("wave", slot.custom?.emoji)
+    }
+
+    @Test fun lostRouteSuspendsBothReadersAndRestRecoveryDoesNotRequireHello() = runTest {
+        val reader = PeopleReader(backgroundScope, account {
+            if (it.url.encodedPath.endsWith("/status/ids")) """[{"user_id":"$alex","status":"online"}]"""
+            else "[$user]"
+        }, TypingSender(), {}, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        val slot = reader.slot(alex)
+        reader.observe(alex, slot, custom = true)
+        reader.reconnected()
+        backgroundScope.launch { reader.refreshWhileVisible() }
+        backgroundScope.launch { reader.refreshProfiles() }
+        advanceTimeBy(2_000)
+        assertEquals(2, requests.size)
+        reader.disconnected(true)
+        advanceTimeBy(2_000)
+        reader.disconnected(false)
+        reader.disconnected(false)
+        reader.reconnected()
+        advanceTimeBy(2_000)
+        assertEquals(2, requests.size)
+        assertEquals(Presence.Online, slot.presence)
+        reader.disconnected(true)
+        advanceTimeBy(920_000)
+        assertEquals(2, requests.size)
+        assertNull(slot.presence)
+        reader.disconnected(false)
+        advanceTimeBy(2_000)
+        assertEquals(4, requests.size)
+        assertEquals(Presence.Online, slot.presence)
+        advanceTimeBy(31_000)
+        assertEquals(5, requests.size)
+        reader.reconnected()
+        advanceTimeBy(2_000)
+        assertEquals(5, requests.size)
+    }
+
     @Test fun reconnectCoalescesRefreshAndUpdatesStaleVisibleSlots() = runTest {
         val reader = PeopleReader(backgroundScope, account {
             val value = if (requests.size == 1) "online" else "away"
@@ -469,6 +572,40 @@ class PeopleTest {
         reader.release(slot)
         advanceTimeBy(90_000)
         assertEquals(2, requests.size)
+    }
+
+    @Test fun helloKeepsOnlyRecentInflightStatusBatches() = runTest {
+        val recent = CompletableDeferred<Unit>()
+        val old = CompletableDeferred<Unit>()
+        val reader = PeopleReader(backgroundScope, account {
+            val status = when (requests.size) {
+                1 -> "online"
+                2 -> { recent.await(); "away" }
+                3 -> { old.await(); "offline" }
+                else -> "dnd"
+            }
+            """[{"user_id":"$alex","status":"$status"}]"""
+        }, TypingSender(), {}, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        val slot = reader.slot(alex)
+        reader.observe(alex, slot)
+        backgroundScope.launch { reader.refreshWhileVisible() }
+        advanceTimeBy(32_000)
+        assertEquals(2, requests.size)
+        reader.reconnected()
+        recent.complete(Unit)
+        advanceTimeBy(2_000)
+        assertEquals(Presence.Away, slot.presence)
+        assertEquals(2, requests.size)
+        reader.disconnected(false)
+        advanceTimeBy(45_000)
+        assertEquals(3, requests.size)
+        reader.reconnected()
+        old.complete(Unit)
+        runCurrent()
+        assertEquals(Presence.Away, slot.presence)
+        advanceTimeBy(1_000)
+        assertEquals(Presence.DoNotDisturb, slot.presence)
+        assertEquals(4, requests.size)
     }
 
     @Test fun failedPresencePollBacksOffDespiteRemountingAndRecoversOnReconnect() = runTest {

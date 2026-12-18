@@ -31,16 +31,20 @@ internal data class BackgroundUnread(
 
 internal data class BackgroundDelta(val direct: Long = 0, val mentions: Long = 0)
 
+internal val backgroundIntervals = listOf(15, 30, 60)
+
 internal data class NotificationOptions(
     val direct: Boolean = true,
     val mentions: Boolean = true,
     val quiet: Boolean = false,
     val start: Int = 22 * 60,
     val end: Int = 8 * 60,
+    val intervalMinutes: Int = 15,
 ) {
     init {
         require(direct || mentions)
         require(start in 0..1439 && end in 0..1439 && start != end)
+        require(intervalMinutes in backgroundIntervals)
     }
 
     fun silent(now: LocalTime = LocalTime.now()): Boolean {

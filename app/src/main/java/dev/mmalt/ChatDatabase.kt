@@ -378,6 +378,13 @@ internal class RoomChatCache(private val db: ChatDatabase) : ChatCache, FeatureC
         Directory(dao.channels(), meta.selfId, meta.fetchedAt, dao.peers().associate { it.id to it.name }, meta.username)
     }
 
+    // A socket event cannot add a channel or advance the timestamp of a full sync.
+    suspend fun saveActivity(owner: String, changed: List<ChatChannel>): Boolean = db.withTransaction {
+        if (dao.directory()?.selfId != owner || changed.any { !dao.joined(it.id) }) return@withTransaction false
+        dao.saveChannels(changed.map(::ChannelRow))
+        true
+    }
+
     override suspend fun smallTimeline(channelId: String, limit: Int): Timeline? = db.withTransaction {
         if (dao.exceedsLimit(channelId, limit)) null else timeline(channelId)
     }

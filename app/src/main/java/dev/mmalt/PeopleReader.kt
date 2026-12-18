@@ -21,6 +21,13 @@ internal sealed interface PeopleDialog {
     data class Profile(val user: String, val name: String) : PeopleDialog
 }
 
+private const val REST_PRESENCE_MS = 30_000L
+private const val LIVE_PRESENCE_MS = 120_000L
+private const val STALE_PRESENCE_MS = 90_000L
+private const val REST_PROFILE_MS = 300_000L
+private const val LIVE_PROFILE_MS = 900_000L
+private const val HELLO_GRACE_MS = 10_000L
+
 internal class PresenceSlot {
     var presence by mutableStateOf<Presence?>(null)
     var typingInDirect by mutableStateOf(false)
@@ -39,13 +46,22 @@ internal class PresenceSlot {
     var retryProfileAt = Long.MIN_VALUE
 
     // user_updated supplies a status but can leave the author's bot flag unknown.
-    fun needsProfile(time: Long) = customObservers > 0 && time >= retryProfileAt &&
-        (botFlag == null || time >= refreshProfileAt)
+    fun needsProfile(time: Long, liveSince: Long? = null) =
+        customObservers > 0 && time >= profileDue(liveSince)
+
+    fun profileDue(liveSince: Long?): Long {
+        if (botFlag == null) return retryProfileAt
+        // Only extend snapshots from this connection. Updates might have been
+        // missed while the app was stopped, even if the socket reconnects quickly.
+        val covered = liveSince != null && refreshProfileAt >= liveSince + REST_PROFILE_MS
+        val extension = if (covered) LIVE_PROFILE_MS - REST_PROFILE_MS else 0L
+        return maxOf(retryProfileAt, refreshProfileAt + extension)
+    }
 
     fun setStatus(status: UserStatus?, time: Long) {
         customRevision++
         custom = status
-        refreshProfileAt = time + 300_000
+        refreshProfileAt = time + REST_PROFILE_MS
     }
 }
 
@@ -71,6 +87,9 @@ internal class PeopleReader(
     private val slots = linkedMapOf<String, PresenceSlot>()
     private val changed = Channel<Unit>(Channel.CONFLATED)
     private val profilesChanged = Channel<Unit>(Channel.CONFLATED)
+    private var routeSince = Long.MIN_VALUE
+    private var liveSince: Long? = null
+    private var offline = false
     private val typingJobs = mutableMapOf<String, Job>()
     private val directTyping = mutableMapOf<String, Job>()
     private var directPeers = emptyMap<String, String>()
@@ -241,20 +260,47 @@ internal class PeopleReader(
         }
     }
 
-    fun reconnected() {
+    fun disconnected(noNetwork: Boolean) {
         clearTyping()
-        val time = now()
-        // Don't duplicate the initial request on hello, or hammer REST on a flapping network.
+        if (liveSince == null && offline == noNetwork) return
+        routeSince = now()
+        liveSince = null
+        if (offline && !noNetwork) clearRetryDelays()
+        offline = noNetwork
+        changed.trySend(Unit)
+        profilesChanged.trySend(Unit)
+    }
+
+    private fun clearRetryDelays() {
         for (slot in slots.values) {
             slot.retryAt = null
+            slot.retryProfileAt = Long.MIN_VALUE
+        }
+    }
+
+    fun reconnected() {
+        clearTyping()
+        offline = false
+        val time = now()
+        // A recent REST batch may overlap hello, but never extend a snapshot
+        // taken before a pause, a route change or the last socket disconnect.
+        liveSince = maxOf(routeSince, time - HELLO_GRACE_MS)
+        clearRetryDelays()
+        // Don't duplicate the initial request on hello, or hammer REST on a flapping network.
+        for (slot in slots.values) {
             val at = slot.refreshed ?: continue
-            if (time - at >= 10_000) {
-                slot.revision++
-                slot.refreshed = null
-            }
+            if (time - at >= HELLO_GRACE_MS) slot.refreshed = null
         }
         changed.trySend(Unit)
+        profilesChanged.trySend(Unit)
     }
+
+    // Keep recent batches that overlap the socket handshake, but never promote
+    // a slow pre-reconnect response to a new long-lived snapshot.
+    private fun outdated(started: Long) = offline || started < (liveSince ?: routeSince)
+
+    private fun presenceInterval(sample: Long) =
+        if (liveSince?.let { sample >= it } == true) LIVE_PRESENCE_MS else REST_PRESENCE_MS
 
     // Wait for scrolling to settle and batch all visible IDs. Avoid a request per avatar or per post.
     suspend fun refreshWhileVisible() {
@@ -262,12 +308,26 @@ internal class PeopleReader(
             delay(220)
             changed.tryReceive()
             val time = now()
+            if (offline) {
+                // Stop REST work entirely. Retire old availability dots while keeping
+                // a recently observed status through a short network handover.
+                var next: Long? = null
+                for (slot in slots.values) {
+                    if (slot.presence == null || slot.observers == 0) continue
+                    val remaining = slot.refreshed?.let { it + STALE_PRESENCE_MS - time } ?: 0L
+                    if (remaining <= 0) slot.presence = null
+                    else next = minOf(next ?: remaining, remaining)
+                }
+                if (next == null) changed.receive() else withTimeoutOrNull(next) { changed.receive() }
+                continue
+            }
             val visible = slots.filterValues {
                 it.observers > 0 && (it.retryAt?.let { retry -> time >= retry } != false) &&
-                    (it.refreshed?.let { at -> time - at >= 30_000 } != false)
+                    (it.refreshed?.let { at -> time - at >= presenceInterval(at) } != false)
             }.entries.take(200).associate { it.key to it.value.revision }
             if (visible.isNotEmpty()) {
                 val received = request { statuses(visible.keys) }
+                if (outdated(time)) continue
                 for ((id, version) in visible) {
                     val slot = slots[id]?.takeIf { it.revision == version } ?: continue
                     // A WebSocket change received during this request takes priority.
@@ -277,13 +337,14 @@ internal class PeopleReader(
                         slot.retryAt = null
                     } else {
                         slot.retryAt = now() + 60_000
-                        if (slot.refreshed?.let { now() - it >= 90_000 } != false) slot.presence = null
+                        if (slot.refreshed?.let { now() - it >= STALE_PRESENCE_MS } != false) slot.presence = null
                     }
                 }
                 delay(1_000)
             }
             val wait = slots.values.asSequence().filter { it.observers > 0 }.map {
-                it.retryAt?.let { retry -> retry - now() } ?: it.refreshed?.let { at -> 30_000L - (now() - at) } ?: 10_000L
+                it.retryAt?.let { retry -> retry - now() }
+                    ?: it.refreshed?.let { at -> presenceInterval(at) - (now() - at) } ?: 10_000L
             }.minOrNull()
             if (wait == null) changed.receive()
             else withTimeoutOrNull(wait.coerceAtLeast(5_000)) { changed.receive() }
@@ -297,11 +358,16 @@ internal class PeopleReader(
             profilesChanged.tryReceive()
             delay(350)
             if (profilesChanged.tryReceive().isSuccess) continue
+            if (offline) {
+                profilesChanged.receive()
+                continue
+            }
             val time = now()
-            val visible = slots.filterValues { it.needsProfile(time) }
+            val visible = slots.filterValues { it.needsProfile(time, liveSince) }
                 .entries.take(25).associate { it.key to it.value.customRevision }
             if (visible.isNotEmpty()) {
                 val profiles = request { profiles(visible.keys) }?.associateBy { it.id }
+                if (outdated(time)) continue
                 for ((id, revision) in visible) {
                     val slot = slots[id] ?: continue
                     val profile = profiles?.get(id)
@@ -315,7 +381,11 @@ internal class PeopleReader(
                 delay(1_000)
                 if (visible.size == 25) continue
             }
-            withTimeoutOrNull(60_000) { profilesChanged.receive() }
+            val next = slots.values.asSequence().filter { it.customObservers > 0 }
+                .minOfOrNull { it.profileDue(liveSince) }
+            val at = now()
+            if (next == null) profilesChanged.receive()
+            else withTimeoutOrNull(if (next > at) next - at else 1_000L) { profilesChanged.receive() }
         }
     }
 

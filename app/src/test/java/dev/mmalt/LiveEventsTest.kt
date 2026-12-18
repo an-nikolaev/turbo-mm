@@ -17,6 +17,81 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LiveEventsTest {
+    @Test fun healthySocketChecksLessOftenButReactionsStillUpdateAnOpenChat() = runTest {
+        val db = TestChats()
+        val stream = MutableSharedFlow<LiveEvent>(extraBufferCapacity = 8)
+        var lists = 0
+        var pages = 0
+        db.remote = { lists++; db.saved }
+        db.fetch = { _, _ -> pages++; PostPage(emptyList(), null) }
+        val reader = ChatController(backgroundScope, db.source, db, {}, StandardTestDispatcher(testScheduler), stream)
+        reader.resume()
+        runCurrent()
+        stream.emit(LiveEvent.Ready)
+        advanceTimeBy(3000)
+        reader.open(db.first)
+        runCurrent()
+        val reaction = FeedReaction("p".repeat(26), "wave:" + "w".repeat(26), 1, true)
+        repeat(5) {
+            stream.emit(LiveEvent.Change("two", posts = true, threads = true, reaction = reaction))
+            advanceTimeBy(30_000)
+        }
+        assertEquals(2, lists)
+        assertEquals(1, pages)
+        stream.emit(LiveEvent.Change("one", posts = true, threads = true, reaction = reaction))
+        advanceTimeBy(500)
+        assertEquals(2, pages)
+        advanceTimeBy(146_501)
+        assertEquals(3, lists)
+        assertEquals(3, pages)
+        stream.emit(LiveEvent.Offline)
+        advanceTimeBy(60_000)
+        assertEquals(4, lists)
+        assertEquals(7, pages)
+        reader.stop()
+    }
+
+    @Test fun warmStartCombinesFastHelloButStillClosesALateHandshakeGap() = runTest {
+        val db = TestChats()
+        var reads = 0
+        db.remote = { reads++; db.saved }
+        val stream = MutableSharedFlow<LiveEvent>()
+        val reader = ChatController(backgroundScope, db.source, db, {}, StandardTestDispatcher(testScheduler), stream)
+        reader.resume()
+        runCurrent()
+        assertEquals(1, reads)
+        reader.pause()
+        reader.resume()
+        advanceTimeBy(350)
+        assertEquals(2, reader.state.value.directory.channels.size)
+        stream.emit(LiveEvent.Ready)
+        advanceTimeBy(3000)
+        assertEquals(2, reads)
+        reader.pause()
+        reader.resume()
+        advanceTimeBy(501)
+        assertEquals(3, reads)
+        stream.emit(LiveEvent.Ready)
+        advanceTimeBy(2501)
+        assertEquals(4, reads)
+        reader.pause()
+        reader.resume()
+        runCurrent()
+        stream.emit(LiveEvent.Route(false))
+        advanceTimeBy(90_000)
+        assertEquals(4, reads)
+        stream.emit(LiveEvent.Route(true))
+        runCurrent()
+        assertEquals(5, reads)
+        reader.pause()
+        reader.resume()
+        advanceTimeBy(150)
+        reader.pause()
+        advanceTimeBy(1_000)
+        assertEquals(5, reads)
+        reader.stop()
+    }
+
     @Test fun routeLossSuspendsSocketAndHandoverRestartsImmediately() = runTest {
         val path = MutableStateFlow<Long?>(null)
         var starts = 0
