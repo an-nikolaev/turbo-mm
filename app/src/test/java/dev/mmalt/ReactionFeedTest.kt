@@ -53,10 +53,75 @@ class ReactionFeedTest {
         return liveEvent("""{"event":"$name","broadcast":{"channel_id":"$channel"},"data":$data}""") as LiveEvent.Change
     }
 
-    private fun TestScope.reader(http: ChatHttp, expired: () -> Unit = {}) =
+    private fun TestScope.reader(http: ChatHttp, rooms: Directory = directory, expired: () -> Unit = {}) =
         ReactionFeed(backgroundScope, http, cache, expired, StandardTestDispatcher(testScheduler)) {
             10_000L + testScheduler.currentTime
-        }.also { it.updateDirectory(directory); it.resume() }
+        }.also { it.updateDirectory(rooms); it.resume() }
+
+    @Test fun interleavedReactionsGroupByExactReplyAndSortByLatestReaction() {
+        val second = "b".repeat(26)
+        val root = ChatPost(post, channel, me, "Root", 1)
+        val first = root.copy(id = reply, reply = true, rootId = post, text = "First")
+        val sibling = first.copy(id = "s".repeat(26), text = "Second")
+        val feed = ReactionFeedState(entries = listOf(
+            ReceivedReaction(root, "heart:$other", 25, false, 60),
+            ReceivedReaction(first, "heart:$second", 10, true, 60),
+            ReceivedReaction(sibling, "heart:$other", 45, false, 60),
+            ReceivedReaction(first, "fire:$other", 40, true, 60),
+            ReceivedReaction(first, "heart:$other", 50, false, 60),
+        ), names = mapOf(other to "Alice", second to "Bob"))
+
+        val groups = feed.entries.groupByPost()
+        assertEquals(listOf(first, sibling, root), groups.map { it.post })
+        val group = groups.first()
+        assertEquals(50L, group.latest.at)
+        assertEquals(listOf("heart:$other", "fire:$other", "heart:$second"), group.keys)
+        assertEquals(mapOf("heart" to 2, "fire" to 1), group.counts)
+        assertEquals(listOf("Alice", "Bob"), group.actors.map { feed.names[it] })
+        assertEquals(listOf(true, false, false), groups.map { it.unread })
+        assertEquals(2, feed.unread)
+    }
+
+    @Test fun markAllSeenIncludesDirectChatsAndPersistsWithoutHidingFutureReactions() = runTest {
+        val foreign = "f".repeat(26)
+        val group = "g".repeat(26)
+        val rooms = directory.copy(channels = directory.channels + listOf(
+            ChatChannel(foreign, ChannelKind.Private, "Elsewhere", 5, teamId = "another"),
+            ChatChannel(group, ChannelKind.Group, "Group", 5),
+        ))
+        var recent = page()
+        val online = reader(ChatHttp { _, _ -> recent }, rooms)
+        advanceTimeBy(1_501)
+        recent = page(
+            message(post, emoji(post, 12_000), emoji(post, 12_004, "wave")),
+            message(dm, emoji(dm, 12_001), room = dm),
+            message(group, emoji(group, 12_002), room = group),
+            message(foreign, emoji(foreign, 12_003), room = foreign),
+        )
+        online.refresh(force = true)
+        runCurrent()
+        val before = online.state.value
+        assertEquals(4, before.unread(rooms, "team"))
+        online.markAllSeen(rooms.copy(selfId = other), "team")
+        assertEquals(before, online.state.value)
+        repeat(2) { online.markAllSeen(rooms, "team") }
+        assertEquals(0, online.state.value.unread(rooms, "team"))
+        assertEquals(foreign, online.state.value.entries.single { it.unread }.post.channelId)
+        runCurrent()
+        online.pause()
+
+        val restored = reader(ChatHttp { _, _ -> throw IOException("offline") }, rooms)
+        runCurrent()
+        assertEquals(before.entries.map { it.id }, restored.state.value.entries.map { it.id })
+        restored.onChange(change(emoji(post, 12_004, "wave")))
+        assertEquals(foreign, restored.state.value.entries.single { it.unread }.post.channelId)
+        restored.onChange(change(emoji(post, 12_005, "fire")))
+        assertEquals(1, restored.state.value.unread(rooms, "team"))
+        assertEquals(2, restored.state.value.unread)
+        restored.markAllSeen(rooms, null)
+        assertEquals(0, restored.state.value.unread)
+        assertEquals(6, restored.state.value.entries.size)
+    }
 
     @Test fun silentHistoryReconcilesNewRepliesAndOnlyCountsTheWorkspaceAndDirectMessages() = runTest {
         var recent = page(message(post, emoji(post, 6), emoji(post, 7, actor = me), emoji(reply, 8)),

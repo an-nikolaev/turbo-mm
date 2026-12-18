@@ -337,6 +337,60 @@ class PeopleTest {
         assertEquals(1, requests.size)
     }
 
+    @Test fun statusEventsBeforeAndDuringFirstBatchDoNotHideBotsOrLoseNewerStatuses() = runTest {
+        val response = CompletableDeferred<String>()
+        val reader = PeopleReader(backgroundScope, account { request ->
+            assertEquals("/api/v4/users/ids", request.url.encodedPath)
+            assertEquals(JSONArray(listOf(alex, bob, me)).toString(), request.json())
+            response.await()
+        }, TypingSender(), {}, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        fun update(id: String, props: String = "{}") {
+            val event = liveEvent("""{"event":"user_updated","data":{"user":{"id":"$id","props":$props}}}""")
+            reader.onEvent((event as LiveEvent.Change).people!!)
+        }
+        for (id in listOf(alex, bob, me)) reader.observe(id, reader.slot(id), custom = true, presence = false)
+        update(alex)
+        update(me, """{"customStatus":{"emoji":"coffee"}}""")
+        backgroundScope.launch { reader.refreshProfiles() }
+        advanceTimeBy(400)
+        assertEquals(1, requests.size)
+        update(bob)
+        response.complete("""[
+            {"id":"$alex","username":"one","is_bot":true},
+            {"id":"$bob","username":"two","is_bot":true},
+            {"id":"$me","username":"user","is_bot":false}
+        ]""")
+        runCurrent()
+        assertTrue(reader.slot(alex).bot)
+        assertTrue(reader.slot(bob).bot)
+        assertEquals("coffee", reader.slot(me).custom?.emoji)
+        advanceTimeBy(240_000)
+        assertEquals(1, requests.size)
+    }
+
+    @Test fun groupedRowsShareAProfileWithoutPollingPresenceOrEvictingAnObservedSlot() = runTest {
+        val reader = PeopleReader(backgroundScope, account { request ->
+            assertEquals("/api/v4/users/ids", request.url.encodedPath)
+            assertEquals(JSONArray(listOf(alex)).toString(), request.json())
+            JSONArray().put(user.put("is_bot", true)).toString()
+        }, TypingSender(), {}, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        val slot = reader.slot(alex)
+        repeat(2) { reader.observe(alex, slot, custom = true, presence = false) }
+        backgroundScope.launch { reader.refreshWhileVisible() }
+        backgroundScope.launch { reader.refreshProfiles() }
+        repeat(260) { reader.slot("inactive$it") }
+        reader.release(slot, custom = true, presence = false)
+        assertSame(slot, reader.slot(alex))
+        advanceTimeBy(2_000)
+        assertTrue(slot.bot)
+        assertEquals(1, requests.size)
+        reader.release(slot, custom = true, presence = false)
+        assertEquals(0, slot.observers)
+        assertEquals(0, slot.customObservers)
+        advanceTimeBy(360_000)
+        assertEquals(1, requests.size)
+    }
+
     @Test fun visibleUsersAreBatchedAndWebSocketUpdateBeatsSlowStatusResponse() = runTest {
         val response = CompletableDeferred<String>()
         val reader = PeopleReader(backgroundScope, account { request ->

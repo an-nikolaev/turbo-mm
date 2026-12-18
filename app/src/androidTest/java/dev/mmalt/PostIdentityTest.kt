@@ -29,6 +29,93 @@ class PostIdentityTest {
     private val post = ChatPost("p".repeat(26), channel, user, "test", 1_700_000_000_000L)
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    private fun conversation(posts: List<ChatPost>) = ChatState(
+        directory = Directory(selfId = self, names = mapOf(user to "Build")),
+        timeline = Timeline(posts, posts.first().createdAt),
+    )
+
+    @Test fun consecutiveWebhooksAndCachedOverridesKeepEveryHeaderWithoutShowingTheOwner() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val reader = PeopleReader(scope, AccountApi("fake") { error("Unexpected request") }, TypingSender(), {})
+        val state = conversation(List(4) { i ->
+            post.copy(id = "hook$i", createdAt = post.createdAt - i, webhook = i < 2, authorOverride = "Notifications")
+        })
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalPeople provides reader) {
+                    ChatTimeline(state, {}, {}, {}, {}, {}, {}, null, null)
+                }
+            }
+            compose.onAllNodesWithTag("webhook-avatar", true).assertCountEquals(4)
+            compose.onAllNodesWithTag("bot-badge", true).assertCountEquals(4)
+            compose.onAllNodesWithText("Notifications", useUnmergedTree = true).assertCountEquals(4)
+            compose.onNodeWithTag("profile-$user").assertDoesNotExist()
+            compose.runOnIdle { assertEquals(0, reader.slot(user).observers) }
+        } finally { scope.cancel() }
+    }
+
+    @Test fun botProfileSeparatesNotificationsEvenWhenTheFirstHeaderIsOffscreen() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val gate = CompletableDeferred<Unit>()
+        val profiles = CopyOnWriteArrayList<String>()
+        val api = AccountApi("fake") { request ->
+            when (request.url.encodedPath) {
+                "/api/v4/users/status/ids" -> "[]"
+                "/api/v4/users/ids" -> {
+                    profiles += "batch"
+                    gate.await()
+                    """[{"id":"$user","username":"buildbot","is_bot":true}]"""
+                }
+                else -> error("Unexpected request")
+            }
+        }
+        val reader = PeopleReader(scope, api, TypingSender(), {})
+        val state = conversation(List(80) { i -> post.copy(id = "notice$i", createdAt = post.createdAt - i) })
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalPeople provides reader) {
+                    PeopleHost(state.directory, null) { true }
+                    ChatTimeline(state, {}, {}, {}, {}, {}, {}, null, null)
+                }
+            }
+            compose.waitUntil(5000) { profiles.isNotEmpty() }
+            compose.onNodeWithTag("message-body-notice0").assertIsDisplayed()
+            compose.onNodeWithText("Build", useUnmergedTree = true).assertDoesNotExist()
+            compose.runOnIdle { assertEquals(0, reader.slot(user).observers) }
+            gate.complete(Unit)
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("bot-badge", true).fetchSemanticsNodes().size >= 2
+            }
+            repeat(2) { i ->
+                val row = hasAnyAncestor(hasTestTag("message-body-notice$i"))
+                compose.onNode(row and hasTestTag("bot-badge"), true).assertIsDisplayed()
+                compose.onNode(row and hasText("Build"), true).assertIsDisplayed()
+                compose.onNode(row and hasTestTag("profile-$user"), true).assertIsDisplayed()
+            }
+            assertEquals(listOf("batch"), profiles.toList())
+        } finally {
+            gate.cancel()
+            scope.cancel()
+        }
+    }
+
+    @Test fun ordinaryMessagesShareAHeaderAndRespectTheSelectedGap() {
+        val prefs = ThemePreferences()
+        val state = conversation(listOf(post.copy(id = "second", text = "Next", createdAt = post.createdAt + 1000), post))
+        compose.setContent {
+            CompositionLocalProvider(LocalThemePreferences provides prefs) {
+                ChatTimeline(state, {}, {}, {}, {}, {}, {}, null, null)
+            }
+        }
+        for ((mode, gap) in listOf(MessageSpacing.Regular to 10f, MessageSpacing.Compact to 2f, MessageSpacing.Relaxed to 12f)) {
+            compose.runOnIdle { prefs.messages(prefs.layout.copy(spacing = mode)) }
+            compose.onAllNodesWithText("Build", useUnmergedTree = true).assertCountEquals(1)
+            val first = compose.onNodeWithText("test", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val next = compose.onNodeWithText("Next", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            assertEquals(mode.name, gap, (next.top - first.bottom).value, 1f)
+        }
+    }
+
     @Test fun webhookNeverShowsTheOwnerWhileOrdinaryBotsUseBatchedProfiles() {
         val scope = CoroutineScope(Dispatchers.Main.immediate)
         val profiles = CopyOnWriteArrayList<String>()

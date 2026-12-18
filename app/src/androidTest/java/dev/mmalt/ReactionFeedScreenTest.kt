@@ -1,16 +1,23 @@
 package dev.mmalt
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -108,12 +115,105 @@ class ReactionFeedScreenTest {
             compose.onNodeWithText("Reactions").assertIsDisplayed()
             compose.onNodeWithText("Alex").assertIsDisplayed()
             compose.onNodeWithText("Invisible").assertDoesNotExist()
-            compose.onNodeWithTag("received-$reply:$key").performClick()
+            compose.onNodeWithTag("received-$reply").performClick()
             compose.runOnIdle {
                 assertEquals(post, opened)
                 assertEquals(1, reader.state.value.unread(directory, "two"))
                 assertEquals(0, reader.state.value.unread(directory, "one"))
             }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun cardOpensPostButEmojiOpensOnlyItsReactors() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val me = "m".repeat(26)
+        val alex = "a".repeat(26)
+        val jules = "j".repeat(26)
+        val channel = "c".repeat(26)
+        val directory = Directory(listOf(ChatChannel(channel, ChannelKind.Private, "Test", 10)),
+            me, names = mapOf(alex to "Alex"))
+        val id = "p".repeat(26)
+        val keys = listOf("heart:$alex", "fire:$alex", "heart:$jules")
+        val post = ChatPost(id, channel, me, "Original", 1, reactions = keys)
+        val other = post.copy(id = "b".repeat(26), text = "Other", reactions = listOf(keys.first()))
+        val saved = ReactionFeedState(listOf(
+            ReceivedReaction(post, keys[0], 20, true, 25),
+            ReceivedReaction(other, keys[0], 19, false, 25),
+            ReceivedReaction(post, keys[1], 18, true, 25),
+            ReceivedReaction(post, keys[2], 17, false, 25),
+        ), names = mapOf(jules to "Jules"), fetchedAt = 25).encodeFeed(me)
+        val reader = cachedFeed(scope, saved)
+        var opened: ChatPost? = null
+        try {
+            compose.setContent { ReactionFeedScreen(reader, directory, {}, { opened = it }) }
+            compose.runOnIdle { reader.updateDirectory(directory); reader.resume() }
+            compose.waitUntil(5000) { reader.state.value.entries.size == 4 && reader.state.value.unread == 0 }
+            compose.onNodeWithText("Original").assertIsDisplayed()
+            compose.onNodeWithText("Alex, Jules").assertIsDisplayed()
+            compose.onNodeWithTag("received-emoji-$id-heart").performClick()
+            compose.onNodeWithTag("reactor-tab-heart").assertIsSelected()
+            compose.onNodeWithTag("reactor-$alex").assertIsDisplayed()
+            compose.onNodeWithText("Jules").assertIsDisplayed()
+            compose.onNodeWithTag("reactor-tab-fire").performClick().assertIsSelected()
+            compose.onNodeWithTag("reactor-$jules").assertDoesNotExist()
+            compose.onNodeWithTag("reactor-emoji-name").assertTextContains(":fire:")
+            compose.onNodeWithTag("reactor-close").performClick()
+            compose.runOnIdle { assertEquals(null, opened) }
+            compose.onNodeWithTag("received-$id").performClick()
+            compose.runOnIdle { assertEquals(post.id, opened?.id) }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun readAllIncludesOffscreenCardsAndNewReactionOnTopCardSignalsWhileScrolled() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val me = "m".repeat(26)
+        val actor = "a".repeat(26)
+        val channel = "c".repeat(26)
+        val other = "o".repeat(26)
+        val directory = Directory(listOf(
+            ChatChannel(channel, ChannelKind.Private, "Test", 10, teamId = "one"),
+            ChatChannel(other, ChannelKind.Public, "Hidden", 10, teamId = "two"),
+        ), me, names = mapOf(actor to "Alex"))
+        val key = "heart:$actor"
+        val rows = (20 downTo 0).map { i ->
+            val post = ChatPost(i.toString().padStart(26, 'p'), if (i > 0) channel else other, me,
+                "Post $i", 1, reactions = listOf(key))
+            ReceivedReaction(post, key, 10L + i, true, 40)
+        }
+        val reader = cachedFeed(scope, ReactionFeedState(rows, fetchedAt = 40).encodeFeed(me))
+        try {
+            compose.setContent {
+                Box(Modifier.height(340.dp)) {
+                    ReactionFeedScreen(reader, directory, {}, { error("Unexpected navigation") }, teamId = "one")
+                }
+            }
+            compose.runOnIdle { reader.updateDirectory(directory); reader.resume() }
+            compose.waitUntil(5000) { reader.state.value.unread in 2 until rows.size }
+            compose.onNodeWithTag("reaction-feed-read-all").performClick().assertDoesNotExist()
+            compose.runOnIdle {
+                val state = reader.state.value
+                assertEquals(rows.size, state.entries.size)
+                assertEquals(other, state.entries.single { it.unread }.post.channelId)
+            }
+            compose.onNodeWithTag("reaction-feed-list").performScrollToIndex(10)
+            compose.runOnIdle {
+                reader.onChange(LiveEvent.Change(channel, reaction = FeedReaction(rows.first().post.id, "fire:$actor", 41, true)))
+            }
+            compose.onNodeWithText("Post 10").assertIsDisplayed()
+            compose.onNodeWithTag("reaction-feed-list-new").assertTextContains("1", substring = true)
+            compose.onNodeWithTag("reaction-feed-read-all").performClick()
+            compose.onNodeWithTag("reaction-feed-list-new").assertDoesNotExist()
+            compose.onNodeWithText("Post 10").assertIsDisplayed()
+            compose.runOnIdle {
+                reader.onChange(LiveEvent.Change(channel, reaction = FeedReaction(rows.first().post.id, "wave:$actor", 42, true)))
+            }
+            compose.onNodeWithTag("reaction-feed-list-new").assertTextContains("1", substring = true).performClick()
+            compose.onNodeWithText("Post 20").assertIsDisplayed()
+            compose.waitUntil(5000) { reader.state.value.unread == 1 }
         } finally {
             scope.cancel()
         }

@@ -55,6 +55,45 @@ class WorkspaceUiTest {
         compose.onNodeWithTag("channel-dm").assertIsDisplayed()
     }
 
+    @Test fun longPressOnPinnedAndHiddenReactionsWaitsForTheMenuAction() {
+        val preferences = ThemePreferences()
+        val directory = Directory(listOf(a, b, dm), "me", 123)
+        var workspace by mutableStateOf(WorkspaceState(teams, "a"))
+        val counts = mutableStateMapOf("a" to 2, "b" to 1)
+        var opens = 0
+        compose.setContent {
+            val team = checkNotNull(workspace.selected)
+            CompositionLocalProvider(LocalStrings provides UiStrings.English, LocalThemePreferences provides preferences) {
+                ChatScreen(ChatState(directory), {}, {}, {}, {}, {}, workspace = workspace,
+                    onWorkspace = { workspace = workspace.copy(selected = it) },
+                    onReactions = { opens++ }, reactionCount = counts.getValue(team),
+                    onMarkReactionsRead = { counts[team] = 0 })
+            }
+        }
+        val reactions = compose.onNodeWithTag("reactions")
+        val mark = compose.onNodeWithTag("home-read-reactions")
+        reactions.assertTextContains("2").performTouchInput { longClick() }
+        mark.assertIsDisplayed().assertTextContains("Mark all as read")
+        compose.runOnIdle { assertEquals(2, counts["a"]); assertEquals(0, opens) }
+        mark.performClick()
+        mark.assertDoesNotExist()
+        compose.runOnIdle { assertEquals(0, counts["a"]); assertEquals(0, opens) }
+        reactions.performClick()
+        compose.runOnIdle {
+            assertEquals(1, opens)
+            preferences.setHomeShortcuts(emptyList())
+        }
+        compose.onNodeWithTag("workspace-switch").performClick()
+        compose.onNodeWithTag("workspace-b").performClick()
+        reactions.assertDoesNotExist()
+        compose.onNodeWithTag("home-more").performClick()
+        reactions.assertTextContains("1").performTouchInput { longClick() }
+        mark.assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(0, counts["b"]); assertEquals(1, opens) }
+        reactions.performTouchInput { longClick() }
+        mark.assertIsNotEnabled()
+    }
+
     @Test fun unreadCountsToggleKeepsMentionsShortcutsAndUnreadRowsInCollapsedFolders() {
         val preferences = ThemePreferences()
         val plain = a.copy(id = "plain", title = "No mentions")

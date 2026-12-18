@@ -302,6 +302,12 @@ internal class ReactionFeed(
         publish(current.entries.map { if (it.unread && it.id in ids) it.copy(unread = false) else it })
     }
 
+    fun markAllSeen(directory: Directory, teamId: String?) {
+        if (directory.selfId != this.directory.selfId || current.unread == 0) return
+        val included = directory.inWorkspace(teamId).channels.mapTo(hashSetOf()) { it.id }
+        markSeen(current.entries.filter { it.unread && it.post.channelId in included }.mapTo(hashSetOf()) { it.id })
+    }
+
     private fun publish(entries: List<ReceivedReaction>, saveNow: Boolean = true) {
         val rows = entries.sortedByDescending { it.at }.distinctBy { it.id }.take(FEED_LIMIT)
         val users = rows.mapTo(hashSetOf()) { it.actor }

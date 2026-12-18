@@ -51,14 +51,20 @@ internal fun StatusEmoji(name: String, size: Dp) = key(name) {
 }
 
 @Composable
-internal fun UserStatusIcon(id: String, muted: Boolean = false, post: Boolean = false) {
-    val people = LocalPeople.current ?: return
-    if (!threadIdPattern.matches(id)) return
+internal fun observedProfileSlot(id: String, active: Boolean = true, presence: Boolean = true): PresenceSlot? {
+    val people = LocalPeople.current ?: return null
+    if (!threadIdPattern.matches(id)) return null
     val slot = remember(people, id) { people.slot(id) }
-    DisposableEffect(people, slot) {
-        people.observe(id, slot, custom = true)
-        onDispose { people.release(slot, custom = true) }
+    if (active) DisposableEffect(people, slot, presence) {
+        people.observe(id, slot, custom = true, presence = presence)
+        onDispose { people.release(slot, custom = true, presence = presence) }
     }
+    return slot
+}
+
+@Composable
+internal fun UserStatusIcon(id: String, muted: Boolean = false, post: Boolean = false) {
+    val slot = observedProfileSlot(id) ?: return
     if (post && slot.bot) {
         BotBadge()
         return

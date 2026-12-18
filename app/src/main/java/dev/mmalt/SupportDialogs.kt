@@ -60,6 +60,13 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.44.0")
+                Text(ui.channelText("Реакции на одно сообщение собраны в карточку. Нажмите на эмодзи, чтобы увидеть участников, или на текст, чтобы открыть сообщение.",
+                    "Reactions to the same message appear together. Tap an emoji to see who reacted or the text to open the message."))
+                Text(ui.channelText("«Прочитать все» доступно вверху ленты реакций и по удержанию «Реакций» на главном экране. Сами чаты и треды сохраняют свой статус.",
+                    "Mark all as read at the top of Reactions or by holding Reactions on Home. Chats and threads keep their read status."))
+                Text(ui.channelText("У каждого сообщения бота теперь есть своя шапка. В обычном режиме между сообщениями одного человека стало больше места.",
+                    "Each bot message now has its own header. Regular spacing gives consecutive messages from the same person more room."))
                 ReleaseHeading("0.43.0")
                 Text(ui.channelText("Анимированные эмодзи движутся и в меню сообщения, и при выборе реакции. Удерживайте реакцию, чтобы увидеть её название и список участников.",
                     "Animated emoji now play in the message menu and reaction picker. Hold a reaction to see its name and who reacted."))

@@ -29,10 +29,18 @@ internal class PresenceSlot {
     var refreshed: Long? = null
     var retryAt: Long? = null
     var custom by mutableStateOf<UserStatus?>(null)
-    var bot by mutableStateOf(false)
+    private var botFlag by mutableStateOf<Boolean?>(null)
+    var bot: Boolean
+        get() = botFlag == true
+        set(value) { botFlag = value }
     var customObservers = 0
     var customRevision = 0L
     var refreshProfileAt = Long.MIN_VALUE
+    var retryProfileAt = Long.MIN_VALUE
+
+    // user_updated supplies a status but can leave the author's bot flag unknown.
+    fun needsProfile(time: Long) = customObservers > 0 && time >= retryProfileAt &&
+        (botFlag == null || time >= refreshProfileAt)
 
     fun setStatus(status: UserStatus?, time: Long) {
         customRevision++
@@ -208,25 +216,27 @@ internal class PeopleReader(
     }
 
     fun slot(id: String) = slots.getOrPut(id) {
-        PresenceSlot().also {
-            it.custom = known[id]?.customStatus
-            it.bot = known[id]?.bot == true
+        PresenceSlot().also { slot ->
+            known[id]?.let {
+                slot.custom = it.customStatus
+                slot.bot = it.bot
+            }
         }
     }
-    fun observe(id: String, slot: PresenceSlot, custom: Boolean = false) {
-        slot.observers++
+    fun observe(id: String, slot: PresenceSlot, custom: Boolean = false, presence: Boolean = true) {
         slots[id] = slot
-        if (slot.observers == 1) changed.trySend(Unit)
+        if (presence && ++slot.observers == 1) changed.trySend(Unit)
         if (custom && ++slot.customObservers == 1) profilesChanged.trySend(Unit)
     }
 
-    fun release(slot: PresenceSlot, custom: Boolean = false) {
-        slot.observers--
+    fun release(slot: PresenceSlot, custom: Boolean = false, presence: Boolean = true) {
+        if (presence) slot.observers--
         if (custom) slot.customObservers--
         if (slots.size > 256) {
             val iterator = slots.entries.iterator()
             while (slots.size > 192 && iterator.hasNext()) {
-                if (iterator.next().value.observers == 0) iterator.remove()
+                val candidate = iterator.next().value
+                if (candidate.observers == 0 && candidate.customObservers == 0) iterator.remove()
             }
         }
     }
@@ -280,26 +290,27 @@ internal class PeopleReader(
         }
     }
 
-    // Presence responses don't include props.customStatus. Only load the visible
-    // bylines and DMs, never every participant avatar or the entire directory.
+    // Presence responses don't include props.customStatus or is_bot. Only load
+    // visible authors and DMs, never every participant avatar or the entire directory.
     suspend fun refreshProfiles() {
         while (currentCoroutineContext().isActive) {
             profilesChanged.tryReceive()
             delay(350)
             if (profilesChanged.tryReceive().isSuccess) continue
             val time = now()
-            val visible = slots.filterValues {
-                it.customObservers > 0 && time >= it.refreshProfileAt
-            }.entries.take(25).associate { it.key to it.value.customRevision }
+            val visible = slots.filterValues { it.needsProfile(time) }
+                .entries.take(25).associate { it.key to it.value.customRevision }
             if (visible.isNotEmpty()) {
                 val profiles = request { profiles(visible.keys) }?.associateBy { it.id }
                 for ((id, revision) in visible) {
-                    val slot = slots[id]?.takeIf { it.customRevision == revision } ?: continue
+                    val slot = slots[id] ?: continue
                     val profile = profiles?.get(id)
                     if (profile != null) {
                         slot.bot = profile.bot
-                        slot.setStatus(profile.customStatus, now())
-                    } else slot.refreshProfileAt = now() + 60_000
+                        // Preserve a fresh socket status received before or during the batch.
+                        if (slot.customRevision == revision && time >= slot.refreshProfileAt)
+                            slot.setStatus(profile.customStatus, now())
+                    } else slot.retryProfileAt = now() + 60_000
                 }
                 delay(1_000)
                 if (visible.size == 25) continue

@@ -239,8 +239,8 @@ internal fun ChatTimeline(
                             )
                         } else {
                             val grouped = index != unreadIndex && !firstOfDay && !previous.system && !previous.deleted &&
-                                previous.userId == post.userId && previous.authorOverride == post.authorOverride &&
-                                previous.webhook == post.webhook && previous.iconUrl == post.iconUrl &&
+                                !previous.fromIntegration && !post.fromIntegration &&
+                                previous.userId == post.userId && previous.iconUrl == post.iconUrl &&
                                 post.createdAt - previous.createdAt in 0L..300_000L && !post.reply && !previous.reply
                             PostRowContent(post, author, time.format(clock), grouped, folds, showStatus = active) {
                                 onThread(post.rootId.ifBlank { post.id })
@@ -435,17 +435,22 @@ private fun MessageRow(
         }
     }
     val spacing = layout.spacing
+    // The first post in a run can be off screen. Observe the same batched profile
+    // as a visible byline so that a late is_bot also expands the remaining rows.
+    val botHeader = post.fromIntegration ||
+        grouped && observedProfileSlot(post.userId, showStatus, presence = false)?.bot == true
+    val showHeader = !grouped || botHeader
     Row(Modifier.testTag("message-body-${post.id}").then(gestures).then(swipe)
-        .padding(top = if (grouped) spacing.grouped.dp else spacing.first.dp, bottom = spacing.bottom.dp)) {
-        if (grouped) {
+        .padding(top = if (showHeader) spacing.first.dp else spacing.grouped.dp, bottom = spacing.bottom.dp)) {
+        if (!showHeader) {
             Text(time, Modifier.width(38.dp).padding(top = 3.dp), color = colors.onSurfaceVariant,
                 fontSize = 11.sp, textAlign = TextAlign.Center, maxLines = 1)
         } else PostAvatar(post, author, showStatus)
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            if (!grouped) Row(verticalAlignment = Alignment.CenterVertically) {
+            if (showHeader) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(author, Modifier.weight(1f, fill = false), color = colors.onBackground, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
-                if (post.fromIntegration) BotBadge()
+                if (botHeader) BotBadge()
                 else if (showStatus) UserStatusIcon(post.userId, post = true)
                 Text(time, Modifier.padding(start = 8.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 if (post.reply) Text(ui.reply, Modifier.padding(start = 8.dp),

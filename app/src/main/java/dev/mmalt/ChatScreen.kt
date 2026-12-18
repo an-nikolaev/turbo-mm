@@ -91,6 +91,7 @@ internal fun ChatScreen(
     draftCount: Int = 0,
     channelInfo: ChannelInfo? = null,
     hasTabs: Boolean = false,
+    onMarkReactionsRead: (() -> Unit)? = null,
     onExtra: ((HomeShortcut) -> Unit)? = null,
 ) {
     val selected = state.selected
@@ -176,6 +177,7 @@ internal fun ChatScreen(
                         onMarkRead = if (selected == null && active) onMarkRead else null,
                         onThreads = onThreads, threadBadge = workspace.threads,
                         onReactions = onReactions, reactionCount = reactionCount,
+                        onMarkReactionsRead = if (selected == null && active) onMarkReactionsRead else null,
                         onDrafts = onDrafts, draftCount = draftCount, onExtra = onExtra)
                 }
             }
@@ -367,6 +369,7 @@ private fun ChannelList(
     onToggle: (String) -> Unit, onOpen: (ChatChannel) -> Unit, onRefresh: () -> Unit,
     rawBadges: Map<String, ChatBadge>, onMarkRead: ((ChatChannel) -> Unit)?,
     onThreads: (() -> Unit)?, threadBadge: ChatBadge, onReactions: (() -> Unit)?, reactionCount: Int,
+    onMarkReactionsRead: (() -> Unit)?,
     onDrafts: (() -> Unit)?, draftCount: Int,
     onExtra: ((HomeShortcut) -> Unit)?,
 ) {
@@ -424,7 +427,8 @@ private fun ChannelList(
             HomeShortcut.CatchUp -> showFolderCounts
             else -> true
         }
-        Shortcut(item.icon, item.title(ui), item.tag, badge, count) {
+        Shortcut(item.icon, item.title(ui), item.tag, badge, count,
+            markReactionsRead = onMarkReactionsRead.takeIf { item == HomeShortcut.Reactions }) {
             more = false
             focus.clearFocus()
             actions[item]?.invoke()
@@ -644,17 +648,37 @@ private fun WorkspaceMenu(
 }
 
 @Composable
-private fun Shortcut(icon: Glyph, title: String, tag: String, badge: ChatBadge, showCount: Boolean = true, open: () -> Unit) {
+private fun Shortcut(
+    icon: Glyph, title: String, tag: String, badge: ChatBadge, showCount: Boolean = true,
+    markReactionsRead: (() -> Unit)? = null, open: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val unread = badge.hasUnread()
     val text = if (unread || colors !== Navy) colors.onBackground else NavyReadTitle
     val ui = LocalStrings.current
+    var menuOpen by remember(markReactionsRead != null) { mutableStateOf(false) }
+    val actions = if (markReactionsRead == null) Modifier.clickable(onClick = open)
+    else Modifier.combinedClickable(
+        onClick = open, onLongClickLabel = ui.channelText("Действия с реакциями", "Reaction actions"),
+        onLongClick = { menuOpen = true },
+    )
     Row(Modifier.fillMaxWidth().testTag(tag).semantics {
         if (!showCount && badge.unread > 0) stateDescription = ui.newMessages
-    }.clickable(onClick = open).heightIn(min = 36.dp)
+    }.then(actions).heightIn(min = 36.dp)
         .padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
             Mark(icon, if (!unread && colors === Navy) NavyReadIcon else text)
+            if (menuOpen && markReactionsRead != null) DropdownMenu(true, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text(ui.markAllReactionsRead) },
+                    modifier = Modifier.testTag("home-read-reactions"),
+                    enabled = unread,
+                    onClick = {
+                        menuOpen = false
+                        markReactionsRead()
+                    },
+                )
+            }
         }
         Text(title, Modifier.weight(1f).padding(horizontal = 10.dp), color = text,
             fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,

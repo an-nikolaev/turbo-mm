@@ -25,7 +25,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal enum class MessageSpacing(val first: Int, val grouped: Int, val bottom: Int) {
-    Compact(6, 1, 1), Regular(12, 4, 2), Relaxed(18, 8, 4)
+    Compact(6, 1, 1), Regular(12, 8, 2), Relaxed(18, 8, 4)
 }
 
 internal enum class RightSwipe { Off, Quote, Menu, Thread }

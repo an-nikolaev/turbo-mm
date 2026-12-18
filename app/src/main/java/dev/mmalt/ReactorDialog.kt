@@ -112,7 +112,7 @@ internal fun ReactorDialog(
 }
 
 @Composable
-private fun ReactionLabel(name: String, count: Int, catalog: EmojiCatalog?, animations: Semaphore) {
+internal fun ReactionLabel(name: String, count: Int, catalog: EmojiCatalog?, animations: Semaphore?) {
     val label = catalog?.label(name) ?: quickEmoji.firstOrNull { it.name == name }?.unicode ?: ":$name:"
     Row(Modifier.semantics { contentDescription = "$name, $count" }, verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {

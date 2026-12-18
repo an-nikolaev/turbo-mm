@@ -33,7 +33,7 @@ internal val LocalReactions = staticCompositionLocalOf<ReactionReader?> { null }
 internal val LocalReactionUser = compositionLocalOf { "" }
 
 @Composable
-private fun emojiCatalog(): EmojiCatalog? {
+internal fun emojiCatalog(): EmojiCatalog? {
     val catalog by produceState<EmojiCatalog?>(null) {
         value = withContext(Dispatchers.Default) { EmojiCatalog }
     }

@@ -24,6 +24,20 @@ internal data class ReceivedReaction(
     val id get() = "${post.id}:$key"
 }
 
+// Keep the individual receipts for read state and persistence. One post (including a
+// particular reply, not its entire thread) is one row only in the Reactions view.
+internal data class ReactionGroup(val entries: List<ReceivedReaction>) {
+    val latest = entries.first()
+    val post = latest.post
+    val unread = entries.any { it.unread }
+    val keys = entries.map { it.key }
+    val counts = entries.groupingBy { it.name }.eachCount()
+    val actors = entries.map { it.actor }.distinct()
+}
+
+internal fun List<ReceivedReaction>.groupByPost(): List<ReactionGroup> =
+    sortedByDescending { it.at }.groupBy { it.post.id }.values.map(::ReactionGroup)
+
 internal data class ReactionFeedState(
     val entries: List<ReceivedReaction> = emptyList(),
     val names: Map<String, String> = emptyMap(),

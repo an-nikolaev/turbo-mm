@@ -282,6 +282,10 @@ internal class ChatMedia(
             locks[Math.floorMod(key.hashCode(), locks.size)].withLock {
                 cached(id, size)?.let { return@withLock it }
                 if (closed) return@withLock null
+                // Consecutive bot messages each show the same avatar. Check inside
+                // the transfer lock so a missing avatar costs one request per minute.
+                if (size == MediaSize.Avatar &&
+                    (failedIcons.get(key) ?: Long.MIN_VALUE) > System.nanoTime() / 1_000_000) return@withLock null
                 val file = File(directory, key)
                 val saved = try {
                     if (file.length() in 1..size.maxBytes.toLong()) decodeImage(id, file.readBytes(), size) else null
@@ -306,6 +310,8 @@ internal class ChatMedia(
                     }
                     decoded
                 } catch (error: ChatHttpException) {
+                    if (size == MediaSize.Avatar && (error.status == 404 || error.status == 403))
+                        failedIcons.put(key, System.nanoTime() / 1_000_000 + 60_000)
                     if (error.status == 401) withContext(Dispatchers.Main.immediate) {
                         if (!closed) expired()
                     }

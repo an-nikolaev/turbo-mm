@@ -81,6 +81,18 @@ class ChatMediaTest {
         assertTrue(expired.get())
     }
 
+    @Test fun repeatedBotHeadersShareMissingAvatarResultWithinOneLogin() = runBlocking<Unit> {
+        code = { 404 }
+        repeat(5) { assertNull(media.load(id, MediaSize.Avatar)) }
+        assertEquals(listOf("/api/v4/users/$id/image"), paths.toList())
+        assertFalse(expired.get())
+        code = { 200 }
+        assertNotNull(media.load("y".repeat(26), MediaSize.Avatar))
+        media.close()
+        media = loader()
+        assertNotNull(media.load(id, MediaSize.Avatar))
+    }
+
     @Test fun invalidIdsOrDeniedFilesNeverFallBackToOtherRequests() = runBlocking<Unit> {
         assertNull(media.load("../other", MediaSize.Preview))
         assertTrue(paths.isEmpty())

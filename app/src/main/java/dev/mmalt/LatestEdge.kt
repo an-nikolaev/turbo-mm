@@ -70,9 +70,11 @@ internal fun <T> arrivals(
 
 @Composable
 internal fun <T> LatestFirstList(
-    tag: String, list: LazyListState, rows: List<T>, key: (T) -> String, content: LazyListScope.() -> Unit,
+    tag: String, list: LazyListState, rows: List<T>, key: (T) -> String,
+    unread: ((T) -> Boolean)? = null, content: LazyListScope.() -> Unit,
 ) {
-    val count = arrivals(list, rows, key = key)
+    val arrived = arrivals(list, rows, key = key)
+    val count = if (unread == null || arrived == 0) arrived else rows.asSequence().take(arrived).count(unread)
     val scope = rememberCoroutineScope()
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize().testTag(tag), state = list, content = content)

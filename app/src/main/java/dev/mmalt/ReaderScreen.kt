@@ -180,6 +180,7 @@ internal fun ReaderScreen(reader: ChatController, state: ChatState, signOut: () 
                         onExtra = { extra = it },
                         onReactions = if (feed != null) ({ showFeed = true }) else null,
                         reactionCount = reactionCount,
+                        onMarkReactionsRead = if (feed != null) ({ feed.markAllSeen(state.directory, workspace.selected) }) else null,
                         onScheduled = if (scheduled != null) ({ scheduledTab = true; showDrafts = true }) else null,
                         onDrafts = if (features.composer != null) ({ scheduledTab = false; showDrafts = true }) else null,
                         draftCount = drafts.count, channelInfo = info,
