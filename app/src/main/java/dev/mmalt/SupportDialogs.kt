@@ -60,6 +60,11 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.43.0")
+                Text(ui.channelText("Анимированные эмодзи движутся и в меню сообщения, и при выборе реакции. Удерживайте реакцию, чтобы увидеть её название и список участников.",
+                    "Animated emoji now play in the message menu and reaction picker. Hold a reaction to see its name and who reacted."))
+                Text(ui.channelText("Фотографии открываются с учётом поворота камеры. При замене вложений редактор узнаёт сохранённые файлы, даже если сервер изменил их порядок.",
+                    "Photos open in the camera’s intended orientation. When you replace attachments, the editor recognizes the saved files even if the server reorders them."))
                 ReleaseHeading("0.42.0")
                 Text(ui.channelText("Короткий сдвиг показывает, когда вы открываете чат, тред или раздел и когда возвращаетесь. Между вкладками плавно перемещается индикатор.",
                     "A short slide shows when you open a chat, thread or section and when you go back. The indicator moves between tabs."))

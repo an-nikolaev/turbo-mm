@@ -3,8 +3,12 @@ package dev.mmalt
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.PowerManager
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +30,8 @@ import okhttp3.Response
 import okio.ByteString.Companion.encodeUtf8
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.nio.ByteBuffer
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -438,7 +444,44 @@ internal class ChatMedia(
             if (options.outWidth !in 1..65536 || options.outHeight !in 1..65536) return null
             options.inJustDecodeBounds = false
             options.inSampleSize = size.sample(options.outWidth, options.outHeight)
-            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            val photo = (size == MediaSize.Original || size == MediaSize.Preview) && options.outMimeType != "image/gif"
+            if (photo && Build.VERSION.SDK_INT >= 28) {
+                // ImageDecoder applies the source's orientation itself, including mirrored images.
+                try {
+                    return ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, _, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        decoder.setTargetSampleSize(options.inSampleSize)
+                    }
+                } catch (_: IOException) {
+                    // BitmapFactory can still show some incomplete images.
+                }
+            }
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+            return if (photo && options.outMimeType == "image/jpeg") bitmap.orientJpeg { bytes.inputStream() } else bitmap
         }
     }
+}
+
+// BitmapFactory returns raw pixels. Only apply this to its freshly sampled JPEGs.
+internal fun Bitmap.orientJpeg(open: () -> InputStream?): Bitmap {
+    val orientation = try {
+        open()?.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
+    } catch (_: IOException) {
+        return this
+    } catch (_: RuntimeException) {
+        return this
+    }
+    val matrix = Matrix().apply {
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> setScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> { setRotate(90f); postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_ROTATE_90 -> setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> { setRotate(-90f); postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_ROTATE_270 -> setRotate(-90f)
+            else -> return this@orientJpeg
+        }
+    }
+    return Bitmap.createBitmap(this, 0, 0, width, height, matrix, false)
 }

@@ -35,7 +35,7 @@ internal class MattermostEdits(private val token: String, private val execute: s
     suspend fun load(edit: EditState): EditState {
         val row = request(edit.post, edit.self, null)
         val text = row.getString("message")
-        val ids = row.editFileIds()?.takeUnless {
+        val ids = row.editFileIds()?.toList()?.takeUnless {
             it.isEmpty() && row.isNull("file_ids") && row.optJSONObject("metadata")?.optJSONArray("files") == null &&
                 (edit.post.imageIds.isNotEmpty() || edit.post.files.isNotEmpty() || edit.post.otherFiles > 0)
         }
@@ -47,41 +47,52 @@ internal class MattermostEdits(private val token: String, private val execute: s
     }
 
     // A partial or redacted list cannot safely replace all the attachments on a post.
-    private fun JSONObject.editFileIds(): List<String>? {
+    private fun JSONObject.editFileIds(): Set<String>? {
         val metadata = optJSONObject("metadata")
         if (metadata != null && (metadata.optInt("redacted_file_count") > 0 ||
                 !metadata.isNull("files") && metadata.optJSONArray("files") == null)) return null
-        return receiptFiles()?.toList()
+        // Do not resurrect stale metadata when the post explicitly has no visible files.
+        if (has("file_ids") && (optJSONArray("file_ids")?.length() ?: 0) == 0 &&
+            (metadata?.optJSONArray("files")?.length() ?: 0) > 0) return null
+        return receiptFiles()
     }
 
     suspend fun saveFiles(edit: EditState): ChatPost {
         val ids = edit.files.map { it.id }
-        require(edit.originalIds != null && ids.size <= MAX_ATTACHMENTS && ids.distinct().size == ids.size &&
+        val expected = ids.toSet()
+        require(edit.originalIds != null && ids.size <= MAX_ATTACHMENTS && expected.size == ids.size &&
             ids.all(id::matches) && (edit.text.isNotBlank() || ids.isNotEmpty()))
         // A second device may have attached files since the editor was opened. Also recover
         // an interrupted response without submitting the same changes a second time.
         val current = request(edit.post, edit.self, null)
         val existing = current.editFileIds()
         val text = current.getString("message")
-        val result = when {
-            existing == ids && text == edit.text -> current
-            existing != edit.originalIds || text != edit.original -> throw EditConflict()
+        var result = when {
+            existing == expected && text == edit.text -> current
+            existing != edit.originalIds.toSet() || text != edit.original -> throw EditConflict()
             else -> request(edit.post, edit.self, edit.text, ids)
         }
-        // Some servers send IDs without metadata. Older servers may ignore file_ids and
-        // still apply the caption. Confirm the stored post before reporting either state.
-        val metadata = result.optJSONObject("metadata")?.optJSONArray("files")?.attachments().orEmpty()
-        if (result.editFileIds() != ids || ids.any { id -> metadata.none { it.id == id } }) {
-            val checked = request(edit.post, edit.self, null)
-            if (checked.getString("message") == edit.text && checked.editFileIds() != ids) throw EditFilesRejected()
-            return fromResponse(checked, edit, ids)
+        // The server can return the same uploads in another order. A partial patch response
+        // or an old first read calls for a bounded recheck, never a second write.
+        for (attempt in 0..2) {
+            if (attempt == 2) delay(200)
+            if (attempt > 0) result = request(edit.post, edit.self, null)
+            val caption = result.getString("message")
+            if (attempt > 0 && caption != edit.text && caption != edit.original) throw EditConflict()
+            val files = result.editFileIds()
+            if (caption == edit.text && files == expected) {
+                // IDs alone prove membership, but the gallery also needs the image metadata.
+                val metadata = result.optJSONObject("metadata")?.optJSONArray("files")?.attachments().orEmpty()
+                val complete = if (files.isEmpty()) result.optJSONArray("file_ids") != null || attempt > 0
+                    else files.all { id -> metadata.any { it.id == id } }
+                if (complete || attempt == 2) return fromResponse(result, edit, files)
+            } else if (attempt == 2 && caption == edit.text) throw EditFilesRejected()
         }
-        return fromResponse(result, edit, ids)
+        throw EditConflict()
     }
 
-    private fun fromResponse(row: JSONObject, edit: EditState, ids: List<String>): ChatPost {
-        if (row.editFileIds() != ids || row.getString("message") != edit.text) throw EditConflict()
-        val result = row.put("file_ids", JSONArray(ids)).toPost(edit.post.id, edit.post.channelId)
+    private fun fromResponse(row: JSONObject, edit: EditState, ids: Set<String>): ChatPost {
+        val result = row.toPost(edit.post.id, edit.post.channelId)
         val images = ids.filter { it in result.imageIds || it in edit.post.imageIds }
         val documents = result.files.filterNot { it.id in images }.map { file ->
             if (file.name.isNotBlank()) file else edit.files.first { it.id == file.id }
@@ -110,7 +121,7 @@ internal class MattermostEdits(private val token: String, private val execute: s
             row.optLong("delete_at") != 0L || row.optString("type").isNotEmpty() ||
             row.optJSONObject("props")?.optBoolean("from_webhook") == true || row.opt("message") !is String
         ) throw IOException("Invalid edit target")
-        if (text != null && row.getString("message") != text) throw IOException("Edit not confirmed")
+        if (text != null && files == null && row.getString("message") != text) throw IOException("Edit not confirmed")
         return row
     }
 }

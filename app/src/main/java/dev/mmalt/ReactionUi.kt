@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 
 internal val LocalReactions = staticCompositionLocalOf<ReactionReader?> { null }
@@ -56,6 +57,8 @@ internal fun QuickReactionBar(post: ChatPost, choose: () -> Unit, close: () -> U
     val current = post.withReactions(writes)
     val catalog = emojiCatalog()
     val custom = LocalCustomEmoji.current
+    // The conversation can be using all of its GIF slots behind the menu.
+    val animations = remember { Semaphore(6) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         names.forEach { name ->
@@ -70,7 +73,7 @@ internal fun QuickReactionBar(post: ChatPost, choose: () -> Unit, close: () -> U
                     .semantics { selected = mine; contentDescription = name },
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    EmojiGlyph(name, label, custom[name], 25.dp)
+                    EmojiGlyph(name, label, custom[name], 25.dp, animations)
                 }
             }
         }
@@ -95,6 +98,7 @@ internal fun ReactionPicker(post: ChatPost, onDismiss: () -> Unit) {
 internal fun EmojiSelection(title: String, onDismiss: () -> Unit, onPick: (EmojiChoice) -> Unit) {
     var query by remember { mutableStateOf("") }
     val filtered = emojiResults(query)
+    val animations = remember { Semaphore(8) }
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
             Column(Modifier.fillMaxWidth().heightIn(max = 510.dp).padding(horizontal = 12.dp)) {
@@ -106,7 +110,7 @@ internal fun EmojiSelection(title: String, onDismiss: () -> Unit, onPick: (Emoji
                     placeholder = { Text(LocalStrings.current.emojiQuery) },
                     modifier = Modifier.fillMaxWidth().testTag("emoji-search"))
                 if (query.isBlank()) Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                    quickEmoji.forEach { item -> EmojiButton(item, Modifier.weight(1f), "quick", onPick) }
+                    quickEmoji.forEach { item -> EmojiButton(item, Modifier.weight(1f), "quick", animations, onPick) }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 when {
@@ -115,7 +119,9 @@ internal fun EmojiSelection(title: String, onDismiss: () -> Unit, onPick: (Emoji
                     else -> key(query) {
                         LazyVerticalGrid(GridCells.Adaptive(46.dp), Modifier.weight(1f).testTag("emoji-grid"),
                             contentPadding = PaddingValues(bottom = 12.dp)) {
-                            items(filtered, key = { it.name }) { item -> EmojiButton(item, Modifier, "emoji", onPick) }
+                            items(filtered, key = { it.name }) { item ->
+                                EmojiButton(item, Modifier, "emoji", animations, onPick)
+                            }
                         }
                     }
                 }
@@ -125,11 +131,13 @@ internal fun EmojiSelection(title: String, onDismiss: () -> Unit, onPick: (Emoji
 }
 
 @Composable
-private fun EmojiButton(emoji: EmojiChoice, modifier: Modifier, tag: String, onPick: (EmojiChoice) -> Unit) {
+private fun EmojiButton(
+    emoji: EmojiChoice, modifier: Modifier, tag: String, animations: Semaphore, onPick: (EmojiChoice) -> Unit,
+) {
     Box(modifier.heightIn(min = 48.dp).testTag("$tag-${emoji.name}")
         .semantics { contentDescription = emoji.name }.clickable { onPick(emoji) },
         contentAlignment = Alignment.Center) {
-        EmojiGlyph(emoji.name, emoji.unicode, emoji.customId, 26.dp)
+        EmojiGlyph(emoji.name, emoji.unicode, emoji.customId, 26.dp, animations)
     }
 }
 

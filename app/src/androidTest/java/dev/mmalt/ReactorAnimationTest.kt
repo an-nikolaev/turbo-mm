@@ -67,7 +67,7 @@ class ReactorAnimationTest {
         fixture.close()
     }
 
-    private fun show(tabs: List<String>, background: Int = 0) {
+    private fun show(tabs: List<String>, background: Int = 0, quickBar: Boolean = false) {
         val others = (1..background).map { "extra$it" }
         val catalog = CustomEmojiIndex((others + tabs).associateWith { fixture.id })
         val target = post.copy(reactions = tabs.map { "$it:$self" })
@@ -80,6 +80,7 @@ class ReactorAnimationTest {
                     Column(Modifier.safeDrawingPadding()) {
                         if (others.isNotEmpty()) PostReactions(previous)
                         PostReactions(target)
+                        if (quickBar) QuickReactionBar(target, {}, {})
                     }
                 }
             }
@@ -95,6 +96,36 @@ class ReactorAnimationTest {
     private fun hold(name: String) {
         compose.onNodeWithTag("reaction-${post.id}-$name").performTouchInput { longClick() }
         compose.onNodeWithTag("reactor-dialog").assertIsDisplayed()
+    }
+
+    @Test fun frequentReactionAnimatesWithAllChatPlayersBusyAndStopsWhenDisabled() {
+        show(listOf("wave_demo"), background = 7, quickBar = true)
+        awaitCount(playing, 8)
+        compose.runOnIdle { reader.frequent.record("wave_demo") }
+        val quick = hasAnyAncestor(hasTestTag("frequent-wave_demo"))
+        awaitCount(playing and quick, 1)
+        compose.runOnIdle { enabled = false }
+        awaitCount(playing, 0)
+        awaitCount(hasTestTag("custom-emoji-wave_demo") and quick, 1)
+        assertEquals(listOf(fixture.path), fixture.requests.toList())
+    }
+
+    @Test fun addReactionAnimatesGridAndSearchResultsIndependentlyOfChatPlayers() {
+        show(listOf("wave_demo"), background = 7)
+        awaitCount(playing, 8)
+        compose.onNodeWithTag("add-reaction-${post.id}").performClick()
+        val first = hasAnyAncestor(hasTestTag("emoji-extra1"))
+        awaitCount(playing and first, 1)
+        compose.onNodeWithTag("emoji-search").performTextInput("wave_d")
+        val result = hasAnyAncestor(hasTestTag("emoji-wave_demo"))
+        awaitCount(playing and first, 0)
+        awaitCount(playing and result, 1)
+        compose.runOnIdle { enabled = false }
+        awaitCount(playing and result, 0)
+        awaitCount(hasTestTag("custom-emoji-wave_demo") and result, 1)
+        compose.runOnIdle { enabled = true }
+        awaitCount(playing and result, 1)
+        assertEquals(listOf(fixture.path), fixture.requests.toList())
     }
 
     @Test fun singleHeaderUsesSharedGifAndRespectsSettingWhileOpen() {

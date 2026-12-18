@@ -2,6 +2,7 @@ package dev.mmalt
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okio.Buffer
@@ -101,6 +102,112 @@ class MessageEditsTest {
         assertEquals(local.copy(edited = true, imageIds = listOf(photo.id), files = listOf(old)), applied)
     }
 
+    private fun photos(text: String, ids: List<String>) = response(text)
+        .put("file_ids", JSONArray(ids))
+        .put("metadata", JSONObject().put("files", JSONArray(ids.reversed().map {
+            Attachment(it, "photo.jpg").toJson().put("mime_type", "image/jpeg")
+        })))
+
+    @Test fun replacingAllPhotosAcceptsTheServerOrderAndKeepsItInTheGallery() = runTest {
+        val old = listOf(root, "o".repeat(26))
+        val files = ('a'..'d').map { Attachment(it.toString().repeat(26), "photo.jpg") }
+        val ids = files.map { it.id }
+        val methods = mutableListOf<String>()
+        val api = MattermostEdits("fake") { request ->
+            methods += request.method
+            if (request.method == "PUT") {
+                val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+                assertEquals(ids, body.receiptFiles()?.toList())
+                photos("Текст", ids.reversed()).toString()
+            } else photos("Текст", old).toString()
+        }
+        var saved: ChatPost? = null
+        val editor = PostEditor(this, api, StandardTestDispatcher(testScheduler), {}, savedFiles = { saved = it }) { _, _ ->
+            fail("Unexpected text-only confirmation")
+        }
+        editor.open(post, me)
+        runCurrent()
+        old.forEach(editor::detach)
+        files.forEach { assertTrue(editor.attach(id, it)) }
+        editor.confirm()
+        advanceUntilIdle()
+        assertNull(editor.state.value)
+        assertEquals(ids.reversed(), saved?.imageIds)
+        assertEquals(0, saved?.otherFiles)
+        assertEquals(listOf("GET", "GET", "PUT"), methods)
+    }
+
+    @Test fun staleReadThenMetadataOnlyConfirmsReorderedFilesAndRetryDoesNotWrite() = runTest {
+        val files = listOf(Attachment(channel, "a.jpg"), Attachment(me, "b.jpg"))
+        val edit = EditState(post, me, "old", "new", originalIds = listOf(root), files = files)
+        val methods = mutableListOf<String>()
+        val api = MattermostEdits("fake") { request ->
+            methods += request.method
+            when (methods.size) {
+                1 -> response("old")
+                2 -> response("new").apply { remove("file_ids") }
+                3 -> response("new")
+                else -> photos("new", listOf(channel, me)).apply { remove("file_ids") }
+            }.toString()
+        }
+        assertEquals(listOf(me, channel), api.saveFiles(edit).imageIds)
+        assertEquals(listOf(me, channel), api.saveFiles(edit).imageIds)
+        assertEquals(listOf("GET", "PUT", "GET", "GET", "GET"), methods)
+    }
+
+    @Test fun retryWithIdsOnlyRecoversImageMetadataWithoutAnotherWrite() = runTest {
+        val edit = EditState(post, me, "old", "new", originalIds = listOf(root),
+            files = listOf(Attachment(channel, "a.jpg")))
+        val methods = mutableListOf<String>()
+        val api = MattermostEdits("fake") { request ->
+            methods += request.method
+            photos("new", listOf(channel)).apply { if (methods.size == 1) remove("metadata") }.toString()
+        }
+        assertEquals(listOf(channel), api.saveFiles(edit).imageIds)
+        assertEquals(listOf("GET", "GET"), methods)
+    }
+
+    @Test fun equalCountDuplicatesRedactionAndStaleMetadataDoNotConfirmTheFiles() = runTest {
+        val edit = EditState(post, me, "old", "new", originalIds = listOf(root),
+            files = listOf(Attachment(channel, "a.jpg"), Attachment(me, "b.jpg")))
+        for (result in listOf(
+            photos("new", listOf(channel, root)), photos("new", listOf(channel, channel)),
+            photos("new", listOf(me, channel)).apply { getJSONObject("metadata").put("redacted_file_count", 1) },
+            photos("new", listOf(me, channel)).put("file_ids", JSONArray()),
+        )) {
+            val methods = mutableListOf<String>()
+            val api = MattermostEdits("fake") { request ->
+                methods += request.method
+                if (methods.size == 1) response("old").toString() else result.toString()
+            }
+            assertTrue(runCatching { api.saveFiles(edit) }.exceptionOrNull() is EditFilesRejected)
+            assertEquals(listOf("GET", "PUT", "GET", "GET"), methods)
+        }
+    }
+
+    @Test fun patchWithoutAFileListDoesNotProveAllFilesWereRemoved() = runTest {
+        val edit = EditState(post, me, "old", "old", originalIds = listOf(root))
+        val methods = mutableListOf<String>()
+        val api = MattermostEdits("fake") { request ->
+            methods += request.method
+            response("old").apply { if (request.method == "PUT") remove("file_ids") }.toString()
+        }
+        assertTrue(runCatching { api.saveFiles(edit) }.exceptionOrNull() is EditFilesRejected)
+        assertEquals(listOf("GET", "PUT", "GET", "GET"), methods)
+    }
+
+    @Test fun matchingPhotosAloneCannotConfirmAChangedCaption() = runTest {
+        val edit = EditState(post, me, "old", "new", originalIds = listOf(root),
+            files = listOf(Attachment(channel, "a.jpg")))
+        val methods = mutableListOf<String>()
+        val api = MattermostEdits("fake") { request ->
+            methods += request.method
+            if (methods.size == 1) response("old").toString() else photos("third", listOf(channel)).toString()
+        }
+        assertTrue(runCatching { api.saveFiles(edit) }.exceptionOrNull() is EditConflict)
+        assertEquals(listOf("GET", "PUT", "GET"), methods)
+    }
+
     @Test fun cannotRemoveTheLastFileFromAnEmptyPostButCanReplaceIt() = runTest {
         val file = Attachment("d".repeat(26), "doc.txt")
         var writes = 0
@@ -182,7 +289,7 @@ class MessageEditsTest {
         editor.detach(root)
         editor.change("new")
         editor.confirm()
-        runCurrent()
+        advanceUntilIdle()
         assertEquals("new", textSaved)
         assertTrue(editor.state.value!!.filesRejected)
         assertFalse(editor.state.value!!.canSave)

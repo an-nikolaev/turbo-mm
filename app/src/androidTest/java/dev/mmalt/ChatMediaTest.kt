@@ -1,6 +1,9 @@
 package dev.mmalt
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.media.ExifInterface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -19,6 +22,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -37,6 +41,7 @@ class ChatMediaTest {
         output.toByteArray()
     }
     private var code: (String) -> Int = { 200 }
+    private var image: (String) -> ByteArray = { picture }
     private val client = OkHttpClient.Builder().addInterceptor { chain ->
         // Synthetic responses only. Never forward a request to a real server.
         val request = chain.request()
@@ -46,7 +51,7 @@ class ChatMediaTest {
         }
         paths.add(path)
         Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code(path))
-            .message("Synthetic").body(picture.toResponseBody()).build()
+            .message("Synthetic").body(image(path).toResponseBody()).build()
     }.build()
 
     private fun loader() = ChatMedia(context, client, "fake") { expired.set(true) }
@@ -83,6 +88,70 @@ class ChatMediaTest {
         assertNull(media.load(id, MediaSize.Preview))
         assertFalse(expired.get())
         assertEquals(listOf("/api/v4/files/$id/preview"), paths.toList())
+    }
+
+    private fun jpeg(orientation: Int?, width: Int = 80, height: Int = 48, corners: String = "RGBW"): ByteArray {
+        val colors = mapOf('R' to Color.RED, 'G' to Color.GREEN, 'B' to Color.BLUE, 'W' to Color.WHITE)
+        val pixels = IntArray(width * height) { index ->
+            val quadrant = (index / width) / (height / 2) * 2 + (index % width) / (width / 2)
+            colors.getValue(corners[quadrant])
+        }
+        val bitmap = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+        val file = File.createTempFile("orientation", ".jpg", context.cacheDir)
+        try {
+            file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 100, it)) }
+            if (orientation != null) ExifInterface(file.absolutePath).apply {
+                setAttribute(ExifInterface.TAG_ORIENTATION, orientation.toString())
+                saveAttributes()
+            }
+            return file.readBytes()
+        } finally {
+            bitmap.recycle()
+            file.delete()
+        }
+    }
+
+    private fun corners(bitmap: Bitmap): String = buildString {
+        for (y in listOf(1, 3)) for (x in listOf(1, 3)) {
+            val pixel = bitmap.getPixel(bitmap.width * x / 4, bitmap.height * y / 4)
+            append(when {
+                Color.red(pixel) > 128 && Color.green(pixel) > 128 && Color.blue(pixel) > 128 -> 'W'
+                Color.red(pixel) > 128 -> 'R'
+                Color.green(pixel) > 128 -> 'G'
+                Color.blue(pixel) > 128 -> 'B'
+                else -> '?'
+            })
+        }
+    }
+
+    @Test fun jpegOrientationsIncludeMirroringOnBothDecoders() = runBlocking<Unit> {
+        val expected = listOf("RGBW", "GRWB", "WBGR", "BWRG", "RBGW", "BRWG", "WGBR", "GWRB")
+        for ((index, order) in expected.withIndex()) {
+            val bytes = jpeg(index + 1)
+            image = { bytes }
+            val photo = media.load(id.dropLast(1) + index, MediaSize.Original)!!
+            assertEquals("EXIF ${index + 1}", order, corners(photo))
+            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)!!
+            assertEquals("Legacy EXIF ${index + 1}", order, corners(raw.orientJpeg { bytes.inputStream() }))
+        }
+    }
+
+    @Test fun normalizedPreviewAndRotatedOriginalMatchAfterDiskReload() = runBlocking<Unit> {
+        val preview = jpeg(null, 48, 80, "BRWG")
+        val full = jpeg(ExifInterface.ORIENTATION_ROTATE_90)
+        image = { path -> if (path.endsWith("/preview")) preview else full }
+        repeat(2) {
+            for (size in listOf(MediaSize.Preview, MediaSize.Original)) {
+                val photo = media.load(id, size)!!
+                assertEquals(48, photo.width)
+                assertEquals(80, photo.height)
+                assertEquals("BRWG", corners(photo))
+                assertSame(photo, media.cached(id, size))
+            }
+            media.close()
+            media = loader()
+        }
+        assertEquals(listOf("/api/v4/files/$id/preview", "/api/v4/files/$id"), paths.toList())
     }
 
     @Test fun fullAvatarUsesOriginalCachedBytesWithoutConfusingFilesOrKeepingThumbnailsLarge() = runBlocking<Unit> {

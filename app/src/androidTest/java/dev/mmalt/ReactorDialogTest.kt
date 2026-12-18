@@ -76,6 +76,7 @@ class ReactorDialogTest {
         pill("fire").performTouchInput { longClick() }
         compose.onNodeWithTag("reactor-tab-fire").assertIsDisplayed().assertIsSelected()
             .assertTextContains("4")
+        compose.onNodeWithTag("reactor-emoji-name").assertIsDisplayed().assertTextEquals(":fire:")
         compose.onNodeWithTag("reactor-tab-heart").assertIsNotSelected()
         compose.onNodeWithText("Ben Lopez").assertIsDisplayed()
         compose.onNodeWithText("You").assertIsDisplayed()
@@ -87,6 +88,7 @@ class ReactorDialogTest {
             File(context.cacheDir, "reactors.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
         compose.onNodeWithTag("reactor-tab-heart").performClick().assertIsSelected()
+        compose.onNodeWithTag("reactor-emoji-name").assertTextEquals(":heart:")
         compose.onNodeWithText("Ben Lopez").assertDoesNotExist()
         compose.onNodeWithText("Alice Harper").assertIsDisplayed()
         compose.onNodeWithTag("reactor-close").performClick()
@@ -105,11 +107,13 @@ class ReactorDialogTest {
         pill("custom_wave").performTouchInput { longClick() }
         compose.onNodeWithTag("reactor-dialog").assertIsDisplayed()
         compose.onNodeWithTag("reactor-tabs").assertDoesNotExist()
+        compose.onNodeWithTag("reactor-emoji-name").assertIsDisplayed().assertTextEquals(":custom_wave:")
         compose.onNodeWithText("Вы").assertIsDisplayed()
         compose.onNodeWithText("@mmmmmm").assertIsDisplayed()
         compose.onNodeWithTag("message-unread").assertDoesNotExist()
         compose.runOnIdle { post = post.copy(reactions = listOf("fire:$alice", "rocket:$bob")) }
         compose.onNodeWithTag("reactor-tab-fire").assertIsSelected()
+        compose.onNodeWithTag("reactor-emoji-name").assertTextEquals(":fire:")
         compose.onNodeWithText("Alice Harper").assertIsDisplayed()
         compose.onNodeWithText("Вы").assertDoesNotExist()
         compose.runOnIdle { post = post.copy(reactions = emptyList()) }

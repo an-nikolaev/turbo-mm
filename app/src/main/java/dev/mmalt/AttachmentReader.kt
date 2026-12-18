@@ -306,5 +306,6 @@ private suspend fun ContentResolver.uploadPreview(uri: Uri): Bitmap? {
     options.inJustDecodeBounds = false
     options.inSampleSize = MediaSize.Avatar.sample(options.outWidth, options.outHeight)
     currentCoroutineContext().ensureActive()
-    return openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+    val bitmap = openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) } ?: return null
+    return if (options.outMimeType == "image/jpeg") bitmap.orientJpeg { openInputStream(uri) } else bitmap
 }
