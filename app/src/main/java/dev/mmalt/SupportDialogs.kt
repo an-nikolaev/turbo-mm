@@ -60,6 +60,15 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.45.0")
+                Text(ui.channelText("«Скачать и установить» открывает установщик Android после проверки APK. Можно отдельно сохранить файл.",
+                    "Download and install opens the Android installer after verifying the APK. You can also save a copy."))
+                Text(ui.channelText("Число непрочитанных в личных и групповых диалогах видно даже при отключённых счётчиках каналов.",
+                    "Direct and group messages show unread counts even when channel counts are off."))
+                Text(ui.channelText("Размер текста, интервалы и быстрый доступ настраиваются в разделе «Интерфейс». Жесты вынесены в раздел «Чаты».",
+                    "Find text size, spacing and quick access under Appearance. Adjust message gestures under Chats."))
+                Text(ui.channelText("В настройках можно оставить анонимный фидбек через форму в браузере.",
+                    "Open the anonymous feedback form in your browser from Settings."))
                 ReleaseHeading("0.44.0")
                 Text(ui.channelText("Реакции на одно сообщение собраны в карточку. Нажмите на эмодзи, чтобы увидеть участников, или на текст, чтобы открыть сообщение.",
                     "Reactions to the same message appear together. Tap an emoji to see who reacted or the text to open the message."))
@@ -90,8 +99,8 @@ internal fun WhatsNewDialog(close: () -> Unit) {
                 Text(ui.channelText("Исправлена отметка тредов прочитанными. Упоминание от последнего ответа могло вернуться после обновления.",
                     "Fixed a mention badge that could reappear after reading the last reply in a thread."))
                 ReleaseHeading("0.40.0")
-                Text(ui.channelText("Разбирайте непрочитанное по чатам. Смахните вправо, чтобы отметить чат прочитанным, или влево, чтобы пропустить. Переставляйте разделы над избранным в «Быстрых переходах».",
-                    "Catch up one chat at a time. Swipe right to mark read or left to skip. Rearrange Home shortcuts above Favorites."))
+                Text(ui.channelText("Разбирайте непрочитанное по чатам. Смахните вправо, чтобы отметить чат прочитанным, или влево, чтобы пропустить. Переставляйте разделы над избранным в настройках быстрого доступа.",
+                    "Catch up one chat at a time. Swipe right to mark read or left to skip. Rearrange sections above Favorites in Quick access."))
                 Text(ui.channelText("В «Ещё» есть общая лента активности и задачи. Удерживайте сообщение, чтобы добавить задачу и напоминание на этом устройстве.",
                     "Find Activity and To-dos under More. Hold a message to create a task with a reminder on this device."))
                 Text(ui.channelText("Через «Поделиться» можно выбрать себя или другого пользователя. Под полем ввода появились @, команды, часы и приоритет, если сервер его поддерживает.",
@@ -106,8 +115,8 @@ internal fun WhatsNewDialog(close: () -> Unit) {
                     "Swipe through photos within a message. Tap a photo in the viewer to hide controls or swipe down to close."))
                 Text(ui.channelText("В редакторе можно менять вложения. Удерживайте сообщение, чтобы выбрать несколько сообщений сразу.",
                     "Edit message attachments. Long press a message to start selecting several at once."))
-                Text(ui.channelText("Первый тап раскрывает длинное сообщение, следующий открывает тред. Это можно изменить в разделе «Сообщения и жесты».",
-                    "Tap a long message to expand it, then tap to open its thread. Change this in Messages & gestures."))
+                Text(ui.channelText("Первый тап раскрывает длинное сообщение, следующий открывает тред. Это можно изменить в разделе «Чаты» в настройках жестов.",
+                    "Tap a long message to expand it, then tap to open its thread. Change this in the gesture settings under Chats."))
                 Text(ui.channelText("Новые ответы появляются внизу открытого треда. Если вы читаете историю, кнопка покажет, сколько пришло новых сообщений.",
                     "Threads follow incoming replies at the bottom. While reading history, look for the new message count on the jump button."))
                 Text(ui.channelText("В сведениях о канале ищите файлы и участников, меняйте настройки уведомлений.",

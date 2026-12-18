@@ -50,6 +50,7 @@ class AppThemeTest {
                 compose.onNodeWithTag("menu").performClick()
                 compose.onNodeWithTag("settings").performClick()
                 val toggle = compose.onNodeWithTag("show-unread-counts").performScrollTo().assertTextContains("Show unread counts")
+                    .assertTextContains("Mentions and unread counts in direct and group chats stay visible")
                 if (enabled) toggle.assertIsOff().performClick().assertIsOn()
                 else toggle.assertIsOn().performClick().assertIsOff()
                 compose.onNodeWithTag("settings-back").performClick()

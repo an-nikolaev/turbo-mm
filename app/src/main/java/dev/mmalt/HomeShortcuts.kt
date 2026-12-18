@@ -33,7 +33,7 @@ internal enum class HomeShortcut(val tag: String, val icon: Glyph) {
     }
 }
 
-internal val UiStrings.shortcutsTitle get() = channelText("Быстрые переходы", "Home shortcuts")
+internal val UiStrings.shortcutsTitle get() = channelText("Быстрый доступ", "Quick access")
 
 @Composable
 internal fun ShortcutSettings(prefs: ThemePreferences, close: () -> Unit) {

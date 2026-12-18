@@ -25,7 +25,7 @@ class WorkspaceUiTest {
         compose.setContent {
             CompositionLocalProvider(LocalStrings provides UiStrings.English, LocalThemePreferences provides preferences) {
                 ChatScreen(ChatState(directory, directorySync = SyncState()), {}, {}, {}, {}, {},
-                    sidebar = SidebarState(folders, badges = mapOf("b" to ChatBadge(7))),
+                    sidebar = SidebarState(folders, badges = mapOf("b" to ChatBadge(7), dm.id to ChatBadge(9, 9))),
                     workspace = workspace, onWorkspace = { workspace = workspace.copy(selected = it) },
                     onThreads = { opened = "threads" }, onReactions = { opened = "reactions" }, reactionCount = 5)
             }
@@ -42,17 +42,20 @@ class WorkspaceUiTest {
         assertTrue(bounds("threads").bottom <= bounds("reactions").top)
         assertTrue(bounds("reactions").bottom <= bounds("section-favorite").top)
         compose.onNodeWithTag("channel-a").assertHeightIsEqualTo(32.dp)
-        compose.onNodeWithTag("channel-dm").assertIsDisplayed()
+        compose.onNodeWithTag("channel-dm").assertIsDisplayed().assertTextContains("9")
         compose.onNodeWithTag("channel-b").assertDoesNotExist()
         compose.onNodeWithTag("workspace-switch").performClick()
         compose.onNodeWithTag("workspace-b").assertTextContains("7").performClick()
         compose.onNodeWithTag("channel-a").assertDoesNotExist()
         compose.onNodeWithTag("channel-b").assertIsDisplayed()
-        compose.onNodeWithTag("channel-dm").assertIsDisplayed()
+        compose.runOnIdle { preferences.setUnreadCounts(false) }
+        compose.onNodeWithText("7").assertDoesNotExist()
+        compose.onNodeWithTag("channel-dm").assertIsDisplayed().assertTextContains("9")
         compose.onNodeWithText("@3").assertDoesNotExist()
         compose.onNodeWithTag("filter").performTextInput("Friendly")
         compose.onNodeWithTag("threads").assertDoesNotExist()
-        compose.onNodeWithTag("channel-dm").assertIsDisplayed()
+        compose.onNodeWithTag("channel-dm").assertIsDisplayed().assertTextContains("9")
+        compose.onNodeWithText("@9").assertDoesNotExist()
     }
 
     @Test fun longPressOnPinnedAndHiddenReactionsWaitsForTheMenuAction() {

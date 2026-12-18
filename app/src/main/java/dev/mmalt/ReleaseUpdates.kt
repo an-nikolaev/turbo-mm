@@ -1,7 +1,10 @@
 package dev.mmalt
 
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -13,9 +16,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withResumed
 import dev.mmalt.ReleaseCheckResult as CheckResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -38,46 +44,101 @@ internal fun PackageManager.verifyRelease(file: File, release: PublicRelease) {
     require(MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).releaseHash() == RELEASE_CERT)
 }
 
-private enum class ReleaseCheckResult { Idle, Checking, Absent, Current, Available, Error, Downloading, Saving, Failed, Saved }
+private enum class ReleaseCheckResult {
+    Idle, Checking, Absent, Current, Available, Error, Downloading, Saving, Failed, Saved,
+    Ready, PermissionDenied, InstallerUnavailable,
+}
+
+private enum class ApkStep { Install, Permission, AfterPermission, Save, Destination }
 
 @Composable
-internal fun ReleaseUpdates(check: suspend () -> PublicRelease? = { ReleaseCheck.latest() }) {
+internal fun ReleaseUpdates(
+    apk: ReleaseApk = remember { ReleaseApk() }, check: suspend () -> PublicRelease? = { ReleaseCheck.latest() },
+) {
     val ui = LocalStrings.current
     val monitor = LocalUpdates.current
     val context = LocalContext.current
     val external = rememberExternalLink()
     val scope = rememberCoroutineScope()
-    var result by remember { mutableStateOf(CheckResult.Idle) }
-    var release by remember { mutableStateOf<PublicRelease?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var release by rememberSaveable { mutableStateOf<PublicRelease?>(null) }
+    var step by rememberSaveable { mutableStateOf<ApkStep?>(null) }
+    var result by remember { mutableStateOf(if (release == null) CheckResult.Idle else CheckResult.Available) }
     var task by remember { mutableStateOf<Job?>(null) }
     var progress by remember { mutableIntStateOf(0) }
-    var verified by rememberSaveable { mutableStateOf<String?>(null) }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")) { uri ->
-        val name = verified
-        verified = null
-        if (name != null && name.startsWith("release-") && '/' !in name && name.endsWith(".apk")) {
-            result = CheckResult.Saving
-            task = scope.launch {
-                try {
-                    withContext(Dispatchers.IO) {
-                        val file = File(context.cacheDir, name)
-                        try {
-                            if (uri != null) {
-                                require(uri.scheme == "content")
-                                file.inputStream().use { input ->
-                                    requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { input.copyTo(it) }
-                                }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        // Some Android versions return RESULT_CANCELED even after the switch was enabled.
+        if (step == ApkStep.Permission) step = ApkStep.AfterPermission
+    }
+    val install = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        // Hand-off to the installer does not imply that the user installed the update.
+    }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(APK_TYPE)) { uri ->
+        if (step == ApkStep.Destination) {
+            // Consume the picker result once. Never truncate the document a second time on rotation.
+            step = null
+            val item = release
+            if (uri == null || item == null) result = CheckResult.Ready
+            else {
+                result = CheckResult.Saving
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO + NonCancellable) {
+                            require(uri.scheme == "content")
+                            val file = apk.prepare(context, item, cachedOnly = true) {}
+                            file.inputStream().use { input ->
+                                requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { input.copyTo(it) }
                             }
-                        } finally {
-                            file.delete()
                         }
+                        result = CheckResult.Saved
+                    } catch (_: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        result = CheckResult.Failed
                     }
-                    result = if (uri != null) CheckResult.Saved else if (release != null) CheckResult.Available else CheckResult.Idle
-                } catch (_: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    result = CheckResult.Failed
                 }
             }
+        }
+    }
+    // Only a user action arms this flow. Waiting for an external activity must survive recreation.
+    LaunchedEffect(step) {
+        val action = step ?: return@LaunchedEffect
+        if (action == ApkStep.Permission || action == ApkStep.Destination) return@LaunchedEffect
+        val item = release ?: run { step = null; return@LaunchedEffect }
+        progress = 0
+        result = CheckResult.Downloading
+        try {
+            val file = apk.prepare(context, item, action == ApkStep.AfterPermission) {
+                progress = it
+            }
+            lifecycle.withResumed {
+                if (step != action) return@withResumed
+                check(file.isFile && file.length() == item.bytes)
+                result = CheckResult.Ready
+                when {
+                    action == ApkStep.Save -> {
+                        step = ApkStep.Destination
+                        save.launch(item.name)
+                    }
+                    apk.permitted(context) -> {
+                        step = null
+                        install.launch(context.releaseInstaller(file, item))
+                    }
+                    action == ApkStep.AfterPermission -> {
+                        step = null
+                        result = CheckResult.PermissionDenied
+                    }
+                    else -> {
+                        step = ApkStep.Permission
+                        permission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.fromParts("package", context.packageName, null)))
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            result = if (result == CheckResult.Ready && action != ApkStep.Save) CheckResult.InstallerUnavailable
+                else CheckResult.Failed
+            step = null
         }
     }
 
@@ -85,8 +146,9 @@ internal fun ReleaseUpdates(check: suspend () -> PublicRelease? = { ReleaseCheck
     // A six-hour check can finish while the settings screen is still open.
     // Leave in-flight transfers alone, but never offer a superseded download.
     val announced = monitor?.available
-    LaunchedEffect(announced, result, verified) {
-        if (monitor == null || busy || verified != null || result == CheckResult.Saving) return@LaunchedEffect
+    LaunchedEffect(announced, result, step) {
+        if (monitor == null || busy || step != null || result == CheckResult.Saving) return@LaunchedEffect
+        if (!monitor.enabled && announced == null && release != null) return@LaunchedEffect
         if (release?.version != announced && (release != null || result != CheckResult.Error)) {
             release = null
             result = CheckResult.Idle
@@ -96,9 +158,10 @@ internal fun ReleaseUpdates(check: suspend () -> PublicRelease? = { ReleaseCheck
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(ui.peopleText("Updates", "Обновления") + " · " + BuildConfig.VERSION_NAME, Modifier.weight(1f))
             UpdateDot("release-update-dot")
-            if (result == CheckResult.Saving || verified != null) CircularProgressIndicator(Modifier.size(20.dp))
+            if (result == CheckResult.Saving || step != null && !busy) CircularProgressIndicator(Modifier.size(20.dp))
             else if (busy) TextButton(onClick = {
                 task?.cancel()
+                step = null
                 result = if (release != null) CheckResult.Available else CheckResult.Idle
             }) { Text(ui.cancel) }
             else TextButton(modifier = Modifier.testTag("release-check"), onClick = {
@@ -142,44 +205,30 @@ internal fun ReleaseUpdates(check: suspend () -> PublicRelease? = { ReleaseCheck
                 else ui.peopleText("Downloading", "Загрузка") + " $progress%"
             CheckResult.Saving -> ui.peopleText("Saving APK…", "Сохранение APK…")
             CheckResult.Failed -> ui.peopleText("Could not download, verify or save the APK", "Не удалось скачать, проверить или сохранить APK")
-            CheckResult.Saved -> ui.peopleText("Verified and saved. Open the APK to install.", "APK проверен и сохранён. Откройте файл для установки.")
+            CheckResult.Saved -> ui.channelText("Копия APK сохранена.", "APK copy saved.")
+            CheckResult.Ready -> ui.channelText("APK проверен и готов к установке.", "APK verified and ready to install.")
+            CheckResult.PermissionDenied -> ui.channelText(
+                "Установка из Turbo MM не разрешена. Разрешите её при повторной попытке или сохраните APK.",
+                "Turbo MM cannot install apps yet. Try again to grant access or save the APK.")
+            CheckResult.InstallerUnavailable -> ui.channelText(
+                "Не удалось открыть установщик. Можно сохранить APK и открыть файл вручную.",
+                "Could not open the installer. Save the APK and open it manually.")
         }
-        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Text(label, modifier = if (result == CheckResult.Failed) Modifier.testTag("release-failed") else Modifier,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         if (result == CheckResult.Downloading) LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
-        if (result == CheckResult.Available || result == CheckResult.Failed || result == CheckResult.Error) {
+        if (!busy && step == null && (release != null || result == CheckResult.Error)) {
+            if (release != null) {
+                val ready = result != CheckResult.Available && result != CheckResult.Failed
+                Button(onClick = { step = ApkStep.Install }, modifier = Modifier.testTag("release-download")) {
+                    Text(if (ready) ui.channelText("Установить", "Install")
+                        else ui.channelText("Скачать и установить", "Download and install"))
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                release?.let { item ->
-                    TextButton(onClick = {
-                        progress = 0
-                        result = CheckResult.Downloading
-                        task = scope.launch {
-                            var pending: File? = null
-                            try {
-                                val name = withContext(Dispatchers.IO) {
-                                    val dir = context.cacheDir
-                                    val stale = System.currentTimeMillis() - 86_400_000L
-                                    dir.listFiles()?.filter { it.name.startsWith("release-") && it.name.endsWith(".apk") &&
-                                        it.lastModified() < stale }?.forEach { it.delete() }
-                                    val file = File.createTempFile("release-", ".apk", dir)
-                                    pending = file
-                                    ReleaseCheck.download(item, file) { progress = it }
-                                    context.packageManager.verifyRelease(file, item)
-                                    file.name
-                                }
-                                verified = name
-                                save.launch(item.name)
-                                pending = null
-                            } catch (_: Exception) {
-                                currentCoroutineContext().ensureActive()
-                                verified = null
-                                result = CheckResult.Failed
-                            } finally {
-                                pending?.delete()
-                            }
-                        }
-                    }, modifier = Modifier.testTag("release-download")) {
-                        Text(ui.peopleText("Download APK", "Скачать APK"))
-                    }
+                if (release != null) TextButton(onClick = { step = ApkStep.Save },
+                    modifier = Modifier.testTag("release-save")) {
+                    Text(ui.channelText("Сохранить APK", "Save APK"))
                 }
                 TextButton(onClick = { external(RELEASES_PAGE) }) { Text("GitHub") }
             }

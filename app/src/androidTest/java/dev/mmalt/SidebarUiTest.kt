@@ -4,10 +4,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -95,6 +97,33 @@ class SidebarUiTest {
         compose.onNodeWithTag("channel-group").assertTextContains("7")
         compose.onNodeWithText("@11").assertDoesNotExist()
         compose.onNodeWithText("@7").assertDoesNotExist()
+        compose.runOnIdle { preferences.setUnreadCounts(false) }
+        compose.onNodeWithText("18").assertDoesNotExist()
+        compose.onNodeWithTag("channel-dm").assertTextContains("11")
+        compose.onNodeWithTag("channel-group").assertTextContains("7")
+    }
+
+    @Test fun mutedDirectAndGroupKeepCountsOnlyWhenVisible() {
+        val dm = ChatChannel("dm", ChannelKind.Direct, "Бот", 2)
+        val group = ChatChannel("group", ChannelKind.Group, "Обсуждение", 3)
+        val state = ChatState(directory = Directory(listOf(dm, group), "me", 1))
+        var sidebar by mutableStateOf(SidebarState(badges = mapOf(
+            dm.id to ChatBadge(11, 11, muted = true), group.id to ChatBadge(7, muted = true),
+        )))
+        compose.setContent { ChatScreen(state, {}, {}, {}, {}, {}, sidebar = sidebar) }
+        val header = compose.onNodeWithTag("section-Direct")
+        header.performClick()
+        compose.onNodeWithTag("channel-dm").assertDoesNotExist()
+        compose.onNodeWithTag("channel-group").assertDoesNotExist()
+        header.performClick()
+        val muted = hasStateDescription(UiStrings.Russian.muted)
+        compose.onNodeWithTag("channel-dm").assertTextContains("11").assert(muted)
+        compose.onNodeWithTag("channel-group").assertTextContains("7").assert(muted)
+        compose.runOnIdle {
+            sidebar = sidebar.copy(badges = mapOf(dm.id to ChatBadge(0, 11, muted = true)))
+        }
+        compose.onNodeWithTag("channel-dm").assert(muted)
+        compose.onNodeWithTag("chat-counts", useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test fun revealAllAndSearchOutsideRecentDialogs() {

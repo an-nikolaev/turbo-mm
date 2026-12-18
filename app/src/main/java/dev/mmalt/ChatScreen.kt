@@ -520,7 +520,8 @@ private fun ChannelList(
                 val muted = sidebar.badges[channel.id]?.muted == true
                 val mutedTint = if (colors === Navy) Color(0xFF818B9E) else colors.onSurfaceVariant.copy(alpha = .74f)
                 val mentions = badge?.mentions ?: 0L
-                val hiddenUnread = !showUnread && (badge?.unread ?: 0) > 0
+                val showRowCount = showUnread || channel.kind == ChannelKind.Direct || channel.kind == ChannelKind.Group
+                val hiddenUnread = !showRowCount && (badge?.unread ?: 0) > 0
                 var menuOpen by remember(channel.id, query, onMarkRead != null) { mutableStateOf(false) }
                 var anchor by remember(channel.id) { mutableStateOf(0.dp) }
                 val actions = if (onMarkRead == null) Modifier.clickable { onOpen(channel) }
@@ -597,7 +598,7 @@ private fun ChannelList(
                             if (peer != null) UserStatusIcon(peer, muted)
                         }
                     }
-                    if (badge != null) Counts(badge, showUnread)
+                    if (badge != null) Counts(badge, showRowCount)
                 }
             }
         }

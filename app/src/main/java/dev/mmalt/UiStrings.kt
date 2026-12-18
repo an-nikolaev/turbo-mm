@@ -115,7 +115,7 @@ internal class UiStrings private constructor(val locale: Locale) {
     val back = pick("Назад", "Back")
     val close = pick("Закрыть", "Close")
     val menu = pick("Меню", "Menu")
-    val feedback = pick("Обратная связь", "Feedback")
+    val feedback = pick("Анонимный фидбек", "Anonymous feedback")
     val drafts = pick("Черновики", "Drafts")
     val channelBanner = pick("Объявление канала", "Channel announcement")
     val muted = pick("Без уведомлений", "Muted")

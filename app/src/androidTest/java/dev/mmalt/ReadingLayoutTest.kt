@@ -76,17 +76,28 @@ class ReadingLayoutTest {
             compose.setContent {
                 CompositionLocalProvider(LocalThemePreferences provides prefs) {
                     MaterialTheme {
-                        if (shown) MessageLayoutDialog(prefs) { shown = false }
+                        if (shown) SettingsPage({}) { shown = false }
                         else Box(Modifier.size(260.dp).testTag("drag").then(
                             messageSwipe("id", prefs.layout.swipe) { invoked++ }))
                     }
                 }
             }
             assertEquals(MessageLayout(), prefs.layout)
-            for (option in listOf("size-3", "spacing-0", "swipe-1")) {
+            compose.onNodeWithTag("home-shortcuts").assertTextContains("Быстрый доступ")
+                .assertTextContains("Разделы над избранным")
+            compose.onNodeWithTag("chat-layout").performScrollTo().assertTextContains("Размер текста и интервалы").performClick()
+            compose.onNodeWithTag("layout-swipe-1").assertDoesNotExist()
+            compose.onNodeWithTag("layout-expand-first").assertDoesNotExist()
+            for (option in listOf("size-3", "spacing-0")) {
                 compose.onNodeWithTag("layout-$option").performScrollTo().performClick().assertIsSelected()
             }
             compose.onNodeWithTag("layout-close").performClick()
+            compose.onNodeWithTag("chat-gestures").performScrollTo().assertTextContains("Жесты в чате").performClick()
+            compose.onNodeWithTag("layout-size-3").assertDoesNotExist()
+            compose.onNodeWithTag("layout-spacing-0").assertDoesNotExist()
+            compose.onNodeWithTag("layout-swipe-1").performScrollTo().performClick().assertIsSelected()
+            compose.onNodeWithTag("layout-close").performClick()
+            compose.onNodeWithTag("settings-back").performClick()
             compose.runOnIdle {
                 assertEquals(MessageLayout(130, MessageSpacing.Compact, RightSwipe.Quote), ThemePreferences(storage).layout)
             }

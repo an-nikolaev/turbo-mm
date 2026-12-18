@@ -312,6 +312,11 @@ internal fun SaveOriginal(id: String, modifier: Modifier = Modifier) {
     if (show) AttachmentDialog(reader, Attachment(id, ""), saveOriginal = true) { show = false }
 }
 
+// Only verified releases may use Turbo MM as an installation source.
+internal fun isApkAttachment(name: String, mime: String) =
+    name.endsWith(".apk", ignoreCase = true) ||
+        mime.substringBefore(';').trim().equals("application/vnd.android.package-archive", ignoreCase = true)
+
 @Composable
 internal fun AttachmentDialog(
     reader: AttachmentReader, attachment: Attachment, saveOriginal: Boolean = false, dismiss: () -> Unit,
@@ -353,6 +358,7 @@ internal fun AttachmentDialog(
         MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.name.substringAfterLast('.', "").lowercase())
             ?: "application/octet-stream"
     }
+    val canOpen = !saveOriginal && !isApkAttachment(file.name, mime)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime)) { uri ->
         val temp = ready
         if (uri != null && temp != null) scope.launch {
@@ -381,6 +387,7 @@ internal fun AttachmentDialog(
     val temp = ready
     LaunchedEffect(temp) { if (saveOriginal && temp != null) save() }
     fun openExternal(local: File) {
+        if (!canOpen) return
         try {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.attachments", local, file.name)
             val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -427,12 +434,12 @@ internal fun AttachmentDialog(
                         }
                     }
                 } else {
-                    if (video) Button(onClick = { play = true }, modifier = Modifier.fillMaxWidth().testTag("play-video")) {
+                    if (video && canOpen) Button(onClick = { play = true }, modifier = Modifier.fillMaxWidth().testTag("play-video")) {
                         Text(ui.mediaLabel("Play video", "Воспроизвести видео"))
                     }
                     if (exportFailed) Text(ui.fileLabel("Could not save. Check free space and try again.",
                         "Не удалось сохранить. Проверьте свободное место и повторите."), color = MaterialTheme.colorScheme.error)
-                    if (!saveOriginal) FilledTonalButton(onClick = { openExternal(temp) },
+                    if (canOpen) FilledTonalButton(onClick = { openExternal(temp) },
                         modifier = Modifier.fillMaxWidth().testTag("open-file")) { Text(ui.fileLabel("Open with…", "Открыть с помощью…")) }
                     Button(onClick = { save() }, modifier = Modifier.fillMaxWidth().testTag("save-file")) {
                         Text(ui.fileLabel("Save a copy", "Сохранить копию"))

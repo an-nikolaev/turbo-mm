@@ -81,6 +81,36 @@ class AttachmentUiTest {
         }
     }
 
+    @Test fun apkDetectionChecksExtensionAndViewerMimeIndependently() {
+        assertTrue(isApkAttachment("build.Apk", "application/octet-stream"))
+        assertTrue(isApkAttachment("download.bin", "application/vnd.android.package-archive"))
+        assertFalse(isApkAttachment("build.apk.pdf", "application/pdf"))
+        assertFalse(isApkAttachment("video.mp4", "video/mp4"))
+    }
+
+    @Test fun chatApkOffersOnlySaveAfterDownload() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val reader = AttachmentReader(scope, context, client, "test-only") {}
+        try {
+            compose.setContent {
+                MaterialTheme {
+                    CompositionLocalProvider(LocalAttachments provides reader, LocalStrings provides UiStrings.English) {
+                        Column(Modifier.safeDrawingPadding()) { AttachmentList(listOf(file.copy(name = "Synthetic.APK"))) }
+                    }
+                }
+            }
+            compose.onNodeWithTag("file-${file.id}").performClick()
+            compose.waitUntil(5000) { compose.onAllNodesWithTag("save-file").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("save-file").assertIsDisplayed().assertIsEnabled()
+            compose.onNodeWithTag("open-file").assertDoesNotExist()
+            compose.onNodeWithTag("play-video").assertDoesNotExist()
+            assertEquals(listOf(path), requests.toList())
+            compose.onNodeWithText("Close").performClick()
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test fun pauseKeepsTheFirstBytesPrivateUntilResumeCompletes() {
         val scope = CoroutineScope(Dispatchers.Main.immediate)
         val firstChunk = CountDownLatch(1)

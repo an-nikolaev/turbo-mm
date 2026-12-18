@@ -38,6 +38,8 @@ internal data class MessageLayout(
 )
 
 internal val fontSizes = listOf(85, 100, 115, 130)
+internal val UiStrings.messageLayoutTitle get() = channelText("Размер текста и интервалы", "Text size and spacing")
+internal val UiStrings.chatGesturesTitle get() = channelText("Жесты в чате", "Chat gestures")
 
 @Composable
 internal fun MessageScale(content: @Composable () -> Unit) {
@@ -53,32 +55,46 @@ internal fun MessageScale(content: @Composable () -> Unit) {
 internal fun MessageLayoutDialog(prefs: ThemePreferences, close: () -> Unit) {
     val ui = LocalStrings.current
     val value = prefs.layout
+    MessageOptionsDialog(ui.messageLayoutTitle, close) {
+        MessageScale {
+            Text(ui.channelText("Так выглядит сообщение", "This is how a message looks"),
+                style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(bottom = 12.dp))
+        }
+        Options(ui.channelText("Размер текста", "Text size"), fontSizes.map { "$it%" },
+            fontSizes.indexOf(value.scale), "size") { prefs.messages(value.copy(scale = fontSizes[it])) }
+        Options(ui.channelText("Интервалы", "Spacing"), listOf(
+            ui.channelText("Компактные", "Compact"), ui.channelText("Обычные", "Standard"),
+            ui.channelText("Широкие", "Relaxed")
+        ), value.spacing.ordinal, "spacing") { prefs.messages(value.copy(spacing = MessageSpacing.entries[it])) }
+    }
+}
+
+@Composable
+internal fun ChatGesturesDialog(prefs: ThemePreferences, close: () -> Unit) {
+    val ui = LocalStrings.current
+    val value = prefs.layout
+    MessageOptionsDialog(ui.chatGesturesTitle, close) {
+        Options(ui.channelText("Свайп вправо по сообщению", "Swipe right on a message"), listOf(
+            ui.channelText("Выключен", "Off"), ui.channelText("Цитировать", "Quote"), ui.messageActions, ui.openThread
+        ), value.swipe.ordinal, "swipe") { prefs.messages(value.copy(swipe = RightSwipe.entries[it])) }
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("layout-expand-first")
+            .toggleable(value.expandFirst, role = Role.Switch) { prefs.messages(value.copy(expandFirst = it)) },
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(ui.channelText("Первый тап раскрывает длинное сообщение, второй открывает тред",
+                "Tap once to expand a long message, then again to open its thread"),
+                modifier = Modifier.weight(1f).padding(end = 8.dp))
+            Switch(checked = value.expandFirst, onCheckedChange = null)
+        }
+    }
+}
+
+@Composable
+private fun MessageOptionsDialog(title: String, close: () -> Unit, content: @Composable () -> Unit) {
+    val ui = LocalStrings.current
     AlertDialog(onDismissRequest = close,
-        title = { Text(ui.channelText("Сообщения и жесты", "Messages & gestures")) },
+        title = { Text(title) },
         text = {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                MessageScale {
-                    Text(ui.channelText("Так выглядит сообщение", "This is how a message looks"),
-                        style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(bottom = 12.dp))
-                }
-                Options(ui.channelText("Размер текста", "Text size"), fontSizes.map { "$it%" },
-                    fontSizes.indexOf(value.scale), "size") { prefs.messages(value.copy(scale = fontSizes[it])) }
-                Options(ui.channelText("Интервалы", "Spacing"), listOf(
-                    ui.channelText("Компактные", "Compact"), ui.channelText("Обычные", "Standard"),
-                    ui.channelText("Широкие", "Relaxed")
-                ), value.spacing.ordinal, "spacing") { prefs.messages(value.copy(spacing = MessageSpacing.entries[it])) }
-                Options(ui.channelText("Свайп вправо по сообщению", "Swipe right on a message"), listOf(
-                    ui.channelText("Выключен", "Off"), ui.channelText("Цитировать", "Quote"), ui.messageActions, ui.openThread
-                ), value.swipe.ordinal, "swipe") { prefs.messages(value.copy(swipe = RightSwipe.entries[it])) }
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("layout-expand-first")
-                    .toggleable(value.expandFirst, role = Role.Switch) { prefs.messages(value.copy(expandFirst = it)) },
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(ui.channelText("Первый тап раскрывает длинное сообщение, второй открывает тред",
-                        "Tap once to expand a long message, then again to open its thread"),
-                        modifier = Modifier.weight(1f).padding(end = 8.dp))
-                    Switch(checked = value.expandFirst, onCheckedChange = null)
-                }
-            }
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) { content() }
         },
         confirmButton = { TextButton(onClick = close, modifier = Modifier.testTag("layout-close")) { Text(ui.close) } })
 }

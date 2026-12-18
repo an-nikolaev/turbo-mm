@@ -64,7 +64,7 @@ class MessageInteractionTest {
         val storage = context.getSharedPreferences(name, Context.MODE_PRIVATE)
         val prefs = ThemePreferences(storage)
         try {
-            compose.setContent { MaterialTheme { MessageLayoutDialog(prefs) {} } }
+            compose.setContent { MaterialTheme { ChatGesturesDialog(prefs) {} } }
             compose.onNodeWithTag("layout-expand-first").performScrollTo().assertIsOn().performClick().assertIsOff()
             compose.onNodeWithTag("layout-swipe-3").performScrollTo().performClick().assertIsSelected()
             compose.runOnIdle {

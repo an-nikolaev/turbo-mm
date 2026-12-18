@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name" translatable="false">mm·alt</string>
     <string name="legacy_origin" translatable="false"></string>
-    <string name="feedback_url" translatable="false">https://github.com/iBljad/turbo-mm/issues</string>
+    <string name="feedback_url" translatable="false">https://forms.gle/663mZwb7DkEoHJBx7</string>
     <color name="brand_blue">#062A5C</color>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowLightStatusBar">true</item>

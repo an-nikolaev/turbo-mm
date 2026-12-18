@@ -22,7 +22,7 @@ private const val RELEASE_API = "https://api.github.com/repos/iBljad/turbo-mm/re
 private const val MAX_APK_BYTES = 80L * 1024 * 1024
 private val stableVersion = Regex("""(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}""")
 
-internal data class PublicRelease(val version: String, val tag: String, val bytes: Long, val digest: String) {
+internal data class PublicRelease(val version: String, val tag: String, val bytes: Long, val digest: String) : java.io.Serializable {
     val name get() = "turbo-mm-$version.apk"
     val url get() = "$RELEASES_PAGE/download/$tag/$name"
 

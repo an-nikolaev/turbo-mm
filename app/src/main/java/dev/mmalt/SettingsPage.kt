@@ -20,7 +20,7 @@ import androidx.compose.ui.window.DialogProperties
 
 internal val UiStrings.settingsTitle get() = channelText("Настройки", "Settings")
 
-private enum class Setting { Theme, Language, Shortcuts, Messages, Media, Schedule, WhatsNew, Diagnostics, SignOut }
+private enum class Setting { Theme, Language, Shortcuts, Messages, Gestures, Media, Schedule, WhatsNew, Diagnostics, SignOut }
 
 @Composable
 internal fun SettingsPage(onSignOut: () -> Unit, dismiss: () -> Unit) {
@@ -50,7 +50,11 @@ internal fun SettingsPage(onSignOut: () -> Unit, dismiss: () -> Unit) {
                             AppLanguage.English -> "English"
                         }
                         Option(ui.language, "language", language) { selected = Setting.Language }
-                        Option(ui.shortcutsTitle, "home-shortcuts") { selected = Setting.Shortcuts }
+                        Option(ui.messageLayoutTitle, "chat-layout") { selected = Setting.Messages }
+                        Option(ui.shortcutsTitle, "home-shortcuts",
+                            subtitle = ui.channelText("Разделы над избранным", "Sections above Favorites")) {
+                            selected = Setting.Shortcuts
+                        }
                         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("animate-emoji")
                             .toggleable(prefs.animatedEmoji, role = Role.Switch, onValueChange = prefs::animateEmoji)
                             .padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -71,7 +75,8 @@ internal fun SettingsPage(onSignOut: () -> Unit, dismiss: () -> Unit) {
                             .padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f).padding(end = 12.dp)) {
                                 Text(ui.channelText("Счётчики непрочитанных", "Show unread counts"))
-                                Text(ui.channelText("Упоминания видны всегда", "Mention badges stay visible"),
+                                Text(ui.channelText("Упоминания и счётчики в личных и групповых чатах видны всегда",
+                                    "Mentions and unread counts in direct and group chats stay visible"),
                                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                             }
                             Switch(prefs.showUnreadCounts, onCheckedChange = null)
@@ -83,9 +88,7 @@ internal fun SettingsPage(onSignOut: () -> Unit, dismiss: () -> Unit) {
                                 Modifier.weight(1f).padding(end = 12.dp))
                             Switch(prefs.showFolderCounts, onCheckedChange = null)
                         }
-                        Option(ui.channelText("Сообщения и жесты", "Messages & gestures"), "chat-layout") {
-                            selected = Setting.Messages
-                        }
+                        Option(ui.chatGesturesTitle, "chat-gestures") { selected = Setting.Gestures }
                         if (LocalMedia.current != null) {
                             Option(ui.mediaSettingsTitle, "media-settings") { selected = Setting.Media }
                         }
@@ -112,6 +115,7 @@ internal fun SettingsPage(onSignOut: () -> Unit, dismiss: () -> Unit) {
                 Setting.Theme -> ThemeDialog(close)
                 Setting.Shortcuts -> ShortcutSettings(prefs, close)
                 Setting.Messages -> MessageLayoutDialog(prefs, close)
+                Setting.Gestures -> ChatGesturesDialog(prefs, close)
                 Setting.Language -> LanguageDialog(close)
                 Setting.Media -> MediaSettingsDialog(close)
                 Setting.Schedule -> ScheduleSettings(close)
@@ -139,11 +143,17 @@ private fun GroupTitle(label: String) {
 }
 
 @Composable
-private fun Option(label: String, tag: String, value: String? = null, destructive: Boolean = false, click: () -> Unit) {
+private fun Option(
+    label: String, tag: String, value: String? = null, destructive: Boolean = false,
+    subtitle: String? = null, click: () -> Unit,
+) {
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag(tag).clickable(onClick = click)
         .padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         val colors = MaterialTheme.colorScheme
-        Text(label, Modifier.weight(1f), color = if (destructive) colors.error else colors.onBackground)
+        Column(Modifier.weight(1f)) {
+            Text(label, color = if (destructive) colors.error else colors.onBackground)
+            if (subtitle != null) Text(subtitle, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
         if (value != null) Text(value, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     }
 }
