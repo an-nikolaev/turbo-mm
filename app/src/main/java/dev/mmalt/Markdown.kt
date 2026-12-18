@@ -42,9 +42,24 @@ private val parser by lazy {
     )).build()
 }
 
+// These are display aliases, independent of the server's custom emoji catalog.
+private val emoticons = mapOf(
+    ":)" to "🙂", ":-)" to "🙂", ";)" to "😉", ";-)" to "😉",
+    ":o" to "😮", ":-o" to "😱", ":]" to "😏", ":-]" to "😏",
+    ":d" to "😄", ":-d" to "😄", "x-d" to "😝", ":p" to "😛", ":-p" to "😛",
+    ":[" to "😡", ":-[" to "😡", ":@" to "😡", ":-@" to "😡",
+    ":(" to "🙁", ":-(" to "🙁", ":'(" to "😢", ":'-(" to "😢",
+    ":’(" to "😢", ":’-(" to "😢", ":`(" to "😢", ":`-(" to "😢",
+    ":/" to "😕", ":-/" to "😕", ":s" to "😖", ":-s" to "😖",
+    ":|" to "😐", ":-|" to "😐", ":$" to "😳", ":-$" to "😳",
+    ":-x" to "😷", "<3" to "❤️", "</3" to "💔",
+)
+private val emoticonPattern = emoticons.keys.joinToString("|") { Regex.escape(it) }
+private val longestEmoticon = emoticons.keys.maxOf { it.length }
 private val inlineToken = Regex(
     """${webLink.pattern}|(?<![\p{L}\p{N}._+@-])@[a-z0-9][a-z0-9._-]{0,63}|:[a-z0-9_+-]{1,64}:""" +
-        """|(?<![\p{L}\p{N}_/~@-])~$CHANNEL_SLUG(?![\p{L}\p{N}_~-])""",
+        """|(?<![\p{L}\p{N}_/~@-])~$CHANNEL_SLUG(?![\p{L}\p{N}_~-])""" +
+        """|(?=[:;x<])(?<!\S)(?:$emoticonPattern)(?=$|[\s?])""",
     RegexOption.IGNORE_CASE,
 )
 private val spaces = Regex("""\s+""")
@@ -89,7 +104,14 @@ private fun MutableList<MarkdownSpan>.inlineText(text: String, style: MarkdownSp
     var start = 0
     for (match in inlineToken.findAll(text)) {
         val value = match.value
+        val face = if (value.length <= longestEmoticon) emoticons[value.lowercase()] else null
+        if (face != null && inLink) continue
         if (start < match.range.first) add(style.copy(text = text.substring(start, match.range.first)))
+        start = match.range.last + 1
+        if (face != null) {
+            add(style.copy(text = face))
+            continue
+        }
         val token = when (value.first()) {
             ':' -> {
                 val glyph = emoji(value)
@@ -107,7 +129,6 @@ private fun MutableList<MarkdownSpan>.inlineText(text: String, style: MarkdownSp
         }
         add(token)
         if (value.first() != ':' && token.text.length < value.length) add(style.copy(text = value.drop(token.text.length)))
-        start = match.range.last + 1
     }
     if (start < text.length) add(style.copy(text = text.substring(start)))
 }

@@ -1,9 +1,21 @@
 package dev.mmalt
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -26,6 +38,36 @@ class MessageFoldsTest {
 
     private fun top() = compose.onNodeWithTag("message-body-long")
         .assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+
+    @Test fun foldedQuoteFadesIntoTheActualBackgroundAndExpandsWithoutAMask() {
+        val quote = long.copy(text = (1..13).joinToString("\n") { "> Line $it" })
+        readMarkdown(quote.text)
+        val night = mutableStateOf(false)
+        compose.setContent {
+            val scheme = if (night.value) darkColorScheme(primary = Color.White) else lightColorScheme(primary = Color.Black)
+            MaterialTheme(colorScheme = scheme) {
+                val list = rememberLazyListState()
+                Box(Modifier.background(if (night.value) Color.Black else Color.White).testTag("sample")) {
+                    CollapsibleMessage(quote, remember { MessageFolds(list) })
+                }
+            }
+        }
+        val sample = compose.onNodeWithTag("sample")
+        val button = compose.onNodeWithTag("fold-long")
+        for (dark in listOf(false, true)) {
+            compose.runOnIdle { night.value = dark }
+            val edge = button.fetchSemanticsNode().boundsInRoot.top - sample.fetchSemanticsNode().boundsInRoot.top
+            // The solid left edge of a quote gives a stable sample independent of the font.
+            val y = (edge * .98f).toInt()
+            val folded = sample.captureToImage().toPixelMap()
+            val plain = folded[1, y / 2].red
+            val faded = folded[1, y].red
+            assertTrue(if (dark) faded < plain - .25f else faded > plain + .25f)
+            button.performClick()
+            assertEquals(plain, sample.captureToImage().toPixelMap()[1, y].red, .05f)
+            button.performClick()
+        }
+    }
 
     @Test fun shortConversationKeepsUnusedSpaceAboveAndDoesNotCountPreviewAsRead() {
         readMarkdown(text)

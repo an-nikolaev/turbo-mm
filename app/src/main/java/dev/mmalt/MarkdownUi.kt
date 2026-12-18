@@ -46,6 +46,7 @@ private fun document(text: String): MarkdownDocument? {
     // Plain chat text needs no parser, extra worker, or second layout pass.
     val plain = remember(text) {
         text.length < 1024 && text.none { it in "*_`~@:#<>[]&|\\\n" } &&
+            !text.contains(";)") && !text.contains(";-)") && !text.contains("x-d", ignoreCase = true) &&
             !text.startsWith("  ") && text.firstOrNull()?.let { it !in "-+" && !it.isDigit() } != false
     }
     if (plain) return null
@@ -58,6 +59,37 @@ private fun document(text: String): MarkdownDocument? {
 
 @Composable
 internal fun markdownPreview(text: String): String = document(text)?.preview ?: text
+
+@Composable
+internal fun ReactionPreview(text: String, fallback: String, modifier: Modifier = Modifier) {
+    val parsed = document(text)
+    val spans = remember(text, parsed, fallback) {
+        val blocks = parsed?.blocks ?: listOf(MarkdownBlock.Body(listOf(MarkdownSpan(text))))
+        reactionExcerpt(blocks).ifEmpty { listOf(MarkdownSpan(fallback)) }
+    }
+    // Resolve only emoji that reach the visible lines. Replacing a shortcode with a
+    // smaller glyph can reveal another one, so allow the prefix to grow after layout.
+    val firstEmoji = remember(spans) { spans.indexOfFirst { it.customEmoji != null } }
+    var visibleEnd by remember(spans) { mutableIntStateOf(0) }
+    val images = if (firstEmoji < 0) emptyMap() else inlineEmojis(remember(spans, visibleEnd) {
+        var offset = 0
+        spans.takeWhile { span ->
+            val start = offset
+            offset += span.text.length
+            start < visibleEnd
+        }
+    })
+    // The entire excerpt, including a link label, opens the original message.
+    Text(styled(spans, interactive = false), modifier, maxLines = 3, overflow = TextOverflow.Ellipsis,
+        inlineContent = images, style = MaterialTheme.typography.bodyMedium,
+        onTextLayout = { result ->
+            if (firstEmoji >= 0 && result.lineCount > 0) {
+                val end = result.getLineEnd(result.lineCount - 1, visibleEnd = true)
+                if (end > visibleEnd) visibleEnd = end
+            }
+        },
+        color = MaterialTheme.colorScheme.onBackground)
+}
 
 // Keep link annotations when a channel announcement starts with a list or quote.
 private fun MarkdownBlock.firstLine(): List<MarkdownSpan>? = when (this) {
@@ -94,12 +126,12 @@ internal fun MarkdownMessage(text: String, edited: Boolean = false) {
 }
 
 @Composable
-private fun styled(spans: List<MarkdownSpan>): AnnotatedString {
+private fun styled(spans: List<MarkdownSpan>, interactive: Boolean = true): AnnotatedString {
     val colors = MaterialTheme.colorScheme
     val accent = colors.primary
     val codeBackground = colors.onBackground.copy(alpha = .085f)
     val username = LocalUsername.current
-    val onChatLink = LocalChatLink.current
+    val onChatLink = if (interactive) LocalChatLink.current else null
     return remember(spans, accent, codeBackground, username, onChatLink) {
         annotatedMarkdown(spans, accent, codeBackground, username, onChatLink)
     }
@@ -130,7 +162,7 @@ private fun inlineEmojis(spans: List<MarkdownSpan>): Map<String, InlineTextConte
 
 internal fun annotatedMarkdown(
     spans: List<MarkdownSpan>, accent: Color, codeBackground: Color, username: String,
-    onChatLink: (ChatLink) -> Unit = {},
+    onChatLink: ((ChatLink) -> Unit)? = {},
 ): AnnotatedString = buildAnnotatedString {
     var emojiCount = 0
     for (run in spans) {
@@ -160,7 +192,7 @@ internal fun annotatedMarkdown(
             ), start, length,
         )
         val target = run.chatLink
-        if (target != null || run.link != null) {
+        if (onChatLink != null && (target != null || run.link != null)) {
             val styles = TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline))
             if (target != null) {
                 addLink(LinkAnnotation.Clickable(run.text, styles) { onChatLink(target) }, start, length)

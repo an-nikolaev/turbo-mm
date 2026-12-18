@@ -24,6 +24,11 @@ import org.junit.Test
 class MarkdownUiTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun plainLookingEmoticonsReachTheChatParser() {
+        compose.setContent { MarkdownMessage("Hello ;) ;-) X-D") }
+        compose.waitUntil(5000) { compose.onAllNodes(hasText("Hello 😉 😉 😝")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
     @Test fun clicksDispatchChatTargetsInternallyAndKeepExternalUriHandling() {
         val id = "p".repeat(26)
         val message = "~my-channel\n\n[Сообщение]($SERVER/alpha/pl/$id)\n\n[Документ](https://example.org/page)"

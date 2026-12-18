@@ -15,6 +15,38 @@ import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReactionFeedTest {
+    @Test fun excerptKeepsRichTextAcrossBlocksAndDoesNotChangeTheOriginal() {
+        val text = "# Title\n\n> **Bold** _italic_ ~~gone~~ `:D` :D\n\n" +
+            "1. [label](https://example.org) ~team\n2. @alex :custom_wave:\n\n" +
+            "| A | B |\n|---|---|\n| a | b |\n\n```\nx **y**\n```"
+        val doc = readMarkdown(text)
+        val spans = reactionExcerpt(doc.blocks)
+        assertEquals("Title ❯ Bold italic gone :D 😄 1. label ~team 2. @alex :custom_wave: A · B a · b x **y**",
+            spans.joinToString("") { it.text })
+        assertEquals(listOf("Title", "Bold"), spans.filter { it.bold }.map { it.text })
+        assertEquals("italic", spans.single { it.italic }.text)
+        assertEquals("gone", spans.single { it.strike }.text)
+        assertEquals(listOf(":D", "x **y**"), spans.filter { it.code }.map { it.text })
+        assertEquals("label", spans.single { it.link != null }.text)
+        assertEquals("~team", spans.single { it.chatLink != null }.text)
+        assertEquals("@alex", spans.single { it.mention }.text)
+        assertEquals("custom_wave", spans.single { it.customEmoji != null }.customEmoji)
+        assertSame(doc, cachedMarkdown(text))
+    }
+
+    @Test fun excerptMarksOnlyMissingContentAndDoesNotSplitEmojiAtTheLimit() {
+        fun preview(vararg parts: MarkdownSpan) =
+            reactionExcerpt(listOf(MarkdownBlock.Body(parts.toList()))).joinToString("") { it.text }
+        val full = "a".repeat(512)
+        assertEquals(full, preview(MarkdownSpan(full + " \n  ")))
+        assertEquals("$full…", preview(MarkdownSpan(full), MarkdownSpan(" new", bold = true)))
+        val prefix = full.dropLast(1)
+        assertEquals("$prefix…", preview(MarkdownSpan(prefix + "😄")))
+        assertEquals("$prefix…", preview(MarkdownSpan(prefix), MarkdownSpan(":wave:", customEmoji = "wave")))
+        assertEquals("a b", preview(MarkdownSpan("a" + " ".repeat(600) + "b")))
+        assertEquals("", preview(MarkdownSpan(" \n ")))
+    }
+
     private val me = "m".repeat(26)
     private val other = "a".repeat(26)
     private val channel = "c".repeat(26)

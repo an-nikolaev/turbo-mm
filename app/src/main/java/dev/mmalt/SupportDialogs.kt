@@ -60,6 +60,13 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.46.0")
+                Text(ui.channelText("В «Реакциях» видны выделения, код, подписи ссылок и эмодзи. Нажмите на текст, чтобы открыть оригинал.",
+                    "Reactions now shows emphasis, code, link labels and emoji. Tap the text to open the original message."))
+                Text(ui.channelText("Текстовые смайлы вроде :D отображаются как 😄. В коде и адресах текст сохраняется.",
+                    "Text smileys like :D appear as 😄. Code and URLs keep their original text."))
+                Text(ui.channelText("В «Реакциях» у длинных сообщений появилось многоточие. В чатах и тредах конец свёрнутого текста плавно бледнеет.",
+                    "Long excerpts in Reactions end with an ellipsis. Collapsed messages fade out in chats and threads."))
                 ReleaseHeading("0.45.0")
                 Text(ui.channelText("«Скачать и установить» открывает установщик Android после проверки APK. Можно отдельно сохранить файл.",
                     "Download and install opens the Android installer after verifying the APK. You can also save a copy."))

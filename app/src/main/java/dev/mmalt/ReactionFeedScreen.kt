@@ -146,9 +146,6 @@ private fun ReactionPost(
     val ui = LocalStrings.current
     val colors = MaterialTheme.colorScheme
     val post = group.post
-    val preview = markdownPreview(post.displayText(ui)).ifBlank {
-        if (post.imageIds.isEmpty()) ui.attachment else ui.image
-    }
     val actors = group.actors.take(2).joinToString(", ", transform = actorName)
     val more = group.actors.size - 2
     Column(Modifier.fillMaxWidth().testTag("received-${post.id}").clickable(onClick = open)
@@ -161,8 +158,8 @@ private fun ReactionPost(
             Text(localTime(group.latest.at).format(reactionDate), style = MaterialTheme.typography.labelMedium,
                 color = colors.onSurfaceVariant)
         }
-        Text(preview, Modifier.padding(top = 4.dp), maxLines = 3, overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.bodyMedium, color = colors.onBackground)
+        ReactionPreview(post.displayText(ui), if (post.imageIds.isEmpty()) ui.attachment else ui.image,
+            Modifier.padding(top = 4.dp).testTag("received-preview-${post.id}"))
         Text(if (more > 0) "$actors +$more" else actors, Modifier.padding(top = 6.dp),
             maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium,
             color = colors.onSurfaceVariant)

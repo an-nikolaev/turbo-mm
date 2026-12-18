@@ -26,6 +26,33 @@ class MarkdownTest {
         assertEquals(text.replace(":+1:", "👍").replace(":rocket:", "🚀"), readMarkdown(text).preview)
     }
 
+    @Test fun textFacesUseMattermostGlyphsInMessagesAndPreviews() {
+        val text = ":D :-D :d :-d :) :-) ;) ;-) :O :-o :] :-] X-D :p :-P :[ :-@ :( :-( :'( :’-( :/ :-s :| :-$ :-x <3 </3"
+        val expected = "😄 😄 😄 😄 🙂 🙂 😉 😉 😮 😱 😏 😏 😝 😛 😛 😡 😡 🙁 🙁 😢 😢 😕 😖 😐 😳 😷 ❤️ 💔"
+        val tokens = spans(text)
+        assertEquals(expected, tokens.joinToString("") { it.text })
+        assertEquals(expected, readMarkdown(text).preview)
+        assertTrue(tokens.none { it.customEmoji != null || it.link != null || it.mention })
+    }
+
+    @Test fun textFacesRespectWordBoundariesFormattingAndNamedEmoji() {
+        val literal = "текст:D :Debug :D2 abc;-) exampleX-D C:/data 12:00"
+        val text = "$literal **:D** :rocket: :D_team:\nПривет :D?"
+        assertEquals("$literal 😄 🚀 :D_team: Привет 😄?", readMarkdown(text).preview)
+        val tokens = spans(text)
+        assertEquals("😄", tokens.single { it.bold }.text)
+        assertEquals(listOf("D_team"), tokens.mapNotNull { it.customEmoji })
+    }
+
+    @Test fun textFacesStayLiteralInCodeAndLinks() {
+        val url = "https://example.org/:D"
+        val rows = spans("`:D ;-)` $url [See :D]($url) :D")
+        assertEquals(MarkdownSpan(":D ;-)", code = true), rows.first())
+        assertEquals(listOf(url, "See :D"), rows.filter { it.link == url }.map { it.text })
+        assertEquals("😄", rows.last().text)
+        assertEquals(MarkdownBlock.Source(":D <3"), readMarkdown("```\n:D <3\n```").blocks.single())
+    }
+
     @Test fun invalidLinksRemoteImagesAndHtmlHaveNoActions() {
         val rows = spans("[ссылка](https://example.org/a) [интент](intent://unsafe) [код](javascript:foo) " +
             "[логин](https://user:pw@example.org) ![логотип](https://external.test/pic.png) <i>строка</i>")

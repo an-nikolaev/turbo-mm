@@ -15,7 +15,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
@@ -75,7 +80,21 @@ internal class MessageFolds(private val list: LazyListState) {
     }
 }
 
-private class MessageMeasure(var hidden: Int = 0)
+private class MessageMeasure(var hidden: Int = 0) {
+    var clipped by mutableStateOf(false)
+}
+
+private val foldMask = Brush.verticalGradient(.87f to Color.Transparent, 1f to Color.Black)
+
+// Fade the content itself so the chat background, including a highlighted row, shows through.
+// Only a folded preview needs a separate buffer, bounded by the ten visible lines.
+private fun Modifier.foldEdge(measured: MessageMeasure) = graphicsLayer {
+    clip = true
+    compositingStrategy = if (measured.clipped) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+}.drawWithContent {
+    drawContent()
+    if (measured.clipped) drawRect(foldMask, blendMode = BlendMode.DstOut)
+}
 
 @Composable
 internal fun CollapsibleMessage(post: ChatPost, folds: MessageFolds) {
@@ -97,11 +116,12 @@ internal fun CollapsibleMessage(post: ChatPost, folds: MessageFolds) {
     // Clip a single measured Markdown document. Cutting the source string breaks code
     // fences, nested blocks and links. The control is laid out only if there is overflow.
     Layout(content = {
-        Column(Modifier.clipToBounds().layout { measurable, constraints ->
+        Column(Modifier.foldEdge(measured).layout { measurable, constraints ->
             val body = measurable.measure(constraints)
             val limit = lineHeight.roundToPx() * 10
             measured.hidden = (body.height - limit).coerceAtLeast(0)
-            folds.measured(post.id, !expanded && measured.hidden > 0)
+            measured.clipped = !expanded && measured.hidden > 0
+            folds.measured(post.id, measured.clipped)
             layout(body.width, if (expanded) body.height else minOf(body.height, limit)) {
                 body.placeRelative(0, 0)
             }

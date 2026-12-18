@@ -2,21 +2,30 @@ package dev.mmalt
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +45,80 @@ class ReactionFeedScreenTest {
             override suspend fun remove(key: String) {}
         }
         return ReactionFeed(scope, ChatHttp { _, _ -> error("No network") }, cache, {})
+    }
+
+    private fun layout(tag: String): TextLayoutResult {
+        val results = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithTag(tag, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        return results.single()
+    }
+
+    @Test fun formattedPreviewHasOneTapTargetEvenOnALinkLabel() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val me = "m".repeat(26)
+        val channel = "c".repeat(26)
+        val directory = Directory(listOf(ChatChannel(channel, ChannelKind.Private, "Test", 10)), me)
+        val key = "heart:" + "a".repeat(26)
+        val message = "[**Label**](https://example.org) `:D` :D"
+        readMarkdown(message)
+        val post = ChatPost("p".repeat(26), channel, me, message, 11, reactions = listOf(key))
+        val reader = cachedFeed(scope, ReactionFeedState(listOf(ReceivedReaction(post, key, 20, false, 25)),
+            fetchedAt = 25).encodeFeed(me))
+        val opened = mutableListOf<ChatPost>()
+        try {
+            compose.setContent { ReactionFeedScreen(reader, directory, {}, { opened += it }) }
+            compose.runOnIdle { reader.updateDirectory(directory); reader.resume() }
+            compose.waitUntil(5000) { reader.state.value.entries.isNotEmpty() }
+            val tag = "received-preview-${post.id}"
+            val result = layout(tag)
+            val text = result.layoutInput.text
+            assertEquals("Label :D 😄", text.text)
+            assertTrue(text.getLinkAnnotations(0, text.length).isEmpty())
+            assertTrue(text.spanStyles.any { it.start == 0 && it.item.fontWeight == FontWeight.Bold })
+            assertTrue(text.spanStyles.any { it.start == 6 && it.item.fontFamily == FontFamily.Monospace })
+            assertTrue(!result.isLineEllipsized(0))
+            compose.onNodeWithTag(tag, useUnmergedTree = true).performTouchInput {
+                click(result.getBoundingBox(1).center)
+            }
+            compose.runOnIdle { assertEquals(listOf(post), opened) }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun threeLinePreviewOnlyLoadsCustomEmojiThatFit() {
+        val fixture = AnimatedReactionFixture()
+        val catalog = CustomEmojiIndex(mapOf("custom_wave" to fixture.id))
+        val long = "word ".repeat(60) + ":custom_wave:"
+        val short = "**Here** :custom_wave:"
+        readMarkdown(long)
+        readMarkdown(short)
+        val text = mutableStateOf(long)
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalMedia provides fixture.media, LocalCustomEmoji provides catalog,
+                    LocalAnimatedEmoji provides true) {
+                    ReactionPreview(text.value, "File", Modifier.width(172.dp).testTag("excerpt"))
+                }
+            }
+            val result = layout("excerpt")
+            assertEquals(3, result.lineCount)
+            assertTrue(result.isLineEllipsized(2))
+            compose.mainClock.advanceTimeBy(300)
+            compose.runOnIdle {
+                assertTrue(fixture.requests.isEmpty())
+                text.value = short
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("animated-emoji", useUnmergedTree = true).fetchSemanticsNodes().size == 1
+            }
+            assertEquals(listOf(fixture.path), fixture.requests)
+            compose.runOnIdle { text.value = "" }
+            compose.onNodeWithText("File").assertIsDisplayed()
+        } finally {
+            fixture.close()
+        }
     }
 
     @Test fun receivedGifPlaysAndReturnsToItsStillFrameWithoutRefetching() {
