@@ -19,6 +19,47 @@ class ChatApiTest {
     private val second = "e".repeat(26)
     private val third = "f".repeat(26)
 
+    @Test fun photoOrderFollowsMetadataWithinVisibleIdsAndSurvivesThreadCache() {
+        fun photo(id: String) = JSONObject().put("id", id).put("mime_type", "image/jpeg")
+        val metadata = JSONArray().put(photo(third)).put(photo(peer))
+            .put(JSONObject().put("id", me).put("name", "report.pdf"))
+            .put(photo(first)).put(photo(third)).put(photo(second))
+        val row = JSONObject().put("create_at", 1L).put("metadata", JSONObject().put("files", metadata))
+            .put("file_ids", JSONArray(listOf(first, me, second, third, first)))
+        val post = row.toPost(first, channel)
+        assertEquals(listOf(third, first, second), post.imageIds)
+        assertEquals(listOf(Attachment(me, "report.pdf")), post.files)
+        assertEquals(1, post.otherFiles)
+        val saved = ThreadPage(listOf(ThreadEntry(post))).serialize()
+        assertEquals(post.imageIds, parseCachedThread(saved, setOf(channel), first).rows.single().post.imageIds)
+
+        for (empty in listOf(JSONArray(), JSONObject.NULL)) {
+            assertTrue(row.put("file_ids", empty).toPost(first, channel).imageIds.isEmpty())
+        }
+        row.put("file_ids", JSONArray(listOf(first, third)))
+        assertTrue(row.put("type", "burn_on_read").toPost(first, channel).imageIds.isEmpty())
+        assertTrue(row.put("type", "").put("delete_at", 1).toPost(first, channel).imageIds.isEmpty())
+    }
+
+    @Test fun incompletePhotoMetadataDoesNotLoseUnknownFilesOrTrustHiddenOnes() {
+        val files = JSONArray().put(JSONObject().put("id", second).put("mime_type", "image/png"))
+            .put(JSONObject().put("id", peer).put("mime_type", "image/jpeg"))
+        val row = JSONObject().put("create_at", 1L).put("file_ids", JSONArray(listOf(third, second, first)))
+            .put("metadata", JSONObject().put("files", files))
+        val post = row.toPost(first, channel)
+        assertEquals(listOf(second), post.imageIds)
+        assertEquals(listOf(third, first), post.files.map { it.id })
+        row.remove("file_ids")
+        assertEquals(listOf(second, peer), row.toPost(first, channel).imageIds)
+        row.getJSONObject("metadata").put("redacted_file_count", 1)
+        assertTrue(row.toPost(first, channel).imageIds.isEmpty())
+        row.put("file_ids", JSONArray(listOf(second, third)))
+        val hidden = row.toPost(first, channel)
+        assertTrue(hidden.imageIds.isEmpty())
+        assertTrue(hidden.files.isEmpty())
+        assertEquals(0, hidden.otherFiles)
+    }
+
     @Test fun priorityIsOnlyRenderedForVisibleRootPosts() {
         val priority = JSONObject().put("priority", "important")
         val row = JSONObject().put("create_at", 3L).put("message", "Plan")

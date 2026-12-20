@@ -158,8 +158,16 @@ private fun ReactionPost(
             Text(localTime(group.latest.at).format(reactionDate), style = MaterialTheme.typography.labelMedium,
                 color = colors.onSurfaceVariant)
         }
-        ReactionPreview(post.displayText(ui), if (post.imageIds.isEmpty()) ui.attachment else ui.image,
-            Modifier.padding(top = 4.dp).testTag("received-preview-${post.id}"))
+        val previewModifier = Modifier.padding(top = 4.dp).testTag("received-preview-${post.id}")
+        if (post.imageIds.isNotEmpty() && post.text.isBlank() && !post.hasBotCards) {
+            val label = if (post.imageIds.size == 1) ui.image
+                else "${ui.channelText("Фото", "Photos")} · ${post.imageIds.size}"
+            val files = if (post.otherFiles > 0) " [${ui.attachments} · ${post.otherFiles}]" else ""
+            Text("[$label]$files", previewModifier, style = MaterialTheme.typography.bodyMedium,
+                color = colors.onSurfaceVariant)
+        } else {
+            ReactionPreview(post.displayText(ui), if (post.imageIds.isEmpty()) ui.attachment else ui.image, previewModifier)
+        }
         Text(if (more > 0) "$actors +$more" else actors, Modifier.padding(top = 6.dp),
             maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium,
             color = colors.onSurfaceVariant)

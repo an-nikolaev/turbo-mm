@@ -29,6 +29,37 @@ class MessageComposerTest {
     }
     private val noSend = MessageSender { _, _, _ -> error("Unexpected automatic post") }
 
+    @Test fun rearrangedPhotoOrderSurvivesDraftRestoreAndSend() = runTest {
+        val files = ('a'..'c').map { Attachment(it.toString().repeat(26), "$it.jpg") }
+        val moved = listOf(files[2], files[0], files[1])
+        val requests = mutableListOf<JSONObject>()
+        val sender = MattermostSender("fake") { request ->
+            val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+            requests += body
+            body.put("id", postId).toString()
+        }
+        fun create() = MessageComposer(backgroundScope, cache, sender, {}, StandardTestDispatcher(testScheduler))
+        val composer = create()
+        val state = composer.open(channel)
+        runCurrent()
+        files.forEach { assertTrue(composer.attach(channel, it)) }
+        composer.reorderFiles(channel, moved.drop(1))
+        composer.reorderFiles(channel, listOf(files[0], files[1], files[0]))
+        composer.reorderFiles(channel, moved.drop(1) + Attachment(postId, "other.jpg"))
+        assertEquals(files, state.value.files)
+        composer.reorderFiles(channel, moved)
+        runCurrent()
+        val restored = create()
+        val draft = restored.open(channel)
+        runCurrent()
+        assertEquals(moved, draft.value.files)
+        restored.send(channel)
+        restored.reorderFiles(channel, files)
+        runCurrent()
+        assertEquals(moved.map { it.id }, requests.single().receiptFiles()?.toList())
+        assertTrue(draft.value.files.isEmpty())
+    }
+
     @Test fun priorityIsRootOnlyAndSurvivesDraftEditsUntilConfirmed() = runTest {
         val requests = mutableListOf<JSONObject>()
         val gate = CompletableDeferred<Unit>()

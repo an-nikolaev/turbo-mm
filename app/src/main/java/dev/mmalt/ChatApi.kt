@@ -208,8 +208,25 @@ private fun JSONObject.id() = text("id").takeIf(ID::matches) ?: throw JSONExcept
 // An explicit empty list must never resurrect a removed or hidden attachment.
 internal fun JSONObject.visibleFileIds(): JSONArray? = when {
     optLong("delete_at") != 0L || text("type") == "burn_on_read" -> null
+    (optJSONObject("metadata")?.optInt("redacted_file_count") ?: 0) > 0 -> null
     has("file_ids") -> optJSONArray("file_ids")
     else -> receiptFiles()?.takeIf { it.isNotEmpty() }?.let { JSONArray(it) }
+}
+
+// Mattermost Mobile displays new files in metadata order. Only the caller's
+// validated IDs may appear, even if metadata still contains removed uploads.
+internal fun JSONObject.filesInDisplayOrder(visible: Set<String>): Map<String, JSONObject?> {
+    if (visible.isEmpty()) return emptyMap()
+    val ordered = linkedMapOf<String, JSONObject?>()
+    val files = optJSONObject("metadata")?.optJSONArray("files")
+    if (files != null) for (i in 0 until files.length()) {
+        val file = files.optJSONObject(i) ?: continue
+        val id = file.opt("id") as? String ?: continue
+        if (id in visible) ordered[id] = file
+    }
+    // Keep files with missing metadata as placeholders in their original relative order.
+    for (id in visible) ordered.putIfAbsent(id, null)
+    return ordered
 }
 
 private fun JSONObject.toChannel(selfId: String, teams: Map<String, String>, slugs: Map<String, String>): ChatChannel? {
@@ -269,19 +286,21 @@ internal fun JSONObject.toPost(id: String, channelId: String): ChatPost {
     val files = visibleFileIds()
     val images = mutableListOf<String>()
     val documents = mutableListOf<Attachment>()
+    var unknownFiles = 0
     if (files != null) {
-        val metadata = optJSONObject("metadata")?.optJSONArray("files")
-        val info = (0 until (metadata?.length() ?: 0)).mapNotNull { metadata?.optJSONObject(it) }
-            .associateBy { it.text("id") }
-        for (fileId in (0 until files.length()).map { files.optString(it) }.distinct().filter(ID::matches)) {
-            val file = info[fileId]
+        val visible = linkedSetOf<String>()
+        for (i in 0 until files.length()) {
+            val fileId = files.opt(i) as? String
+            if (fileId != null && ID.matches(fileId)) visible += fileId else unknownFiles++
+        }
+        for ((fileId, file) in filesInDisplayOrder(visible)) {
             if (file != null && (file.text("mime_type").startsWith("image/") ||
                     file.text("mime_type").isBlank() && file.optBoolean("has_preview_image"))) {
                 images += fileId
             } else documents += file?.toAttachment() ?: Attachment(fileId, "")
         }
     }
-    val otherFiles = (files?.length() ?: 0) - images.size
+    val otherFiles = documents.size + unknownFiles
     val caption = when {
         deleted -> null
         hidden -> PostCaption.Disappearing

@@ -203,6 +203,8 @@ class ChannelToolsTest {
         verify(photo, note)
         metadata.put("redacted_file_count", 1)
         verify()
+        post.put("file_ids", JSONArray(listOf(note, photo)))
+        verify()
         metadata.remove("redacted_file_count")
         post.put("file_ids", JSONArray().put(note))
         verify(note)

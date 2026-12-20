@@ -108,6 +108,101 @@ class MessageEditsTest {
             Attachment(it, "photo.jpg").toJson().put("mime_type", "image/jpeg")
         })))
 
+    @Test fun movingOnlyExistingPhotosSendsOneOrderedPatchAndRecognizesACompletedRetry() = runTest {
+        val wire = listOf(root, channel, me)
+        val moved = listOf(channel, me, root)
+        val methods = mutableListOf<String>()
+        val api = MattermostEdits("fake") { request ->
+            methods += request.method
+            if (request.method == "PUT") {
+                val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+                assertEquals(moved, body.receiptFiles()?.toList())
+            }
+            when (methods.size) {
+                1 -> photos("old", wire)
+                // Partial metadata plus a placeholder would look like the requested order.
+                2 -> photos("old", listOf(me, channel)).put("file_ids", JSONArray(wire))
+                else -> photos("old", moved.reversed()).put("file_ids", JSONArray(moved))
+            }.toString()
+        }
+        val editor = PostEditor(this, api, StandardTestDispatcher(testScheduler), {}) { _, _ -> }
+        editor.open(post, me)
+        runCurrent()
+        val files = editor.state.value!!.files
+        val order = listOf(files[1], files[0], files[2])
+        editor.reorderFiles(root, order)
+        editor.reorderFiles(id, order.drop(1))
+        assertFalse(editor.state.value!!.canSave)
+        editor.reorderFiles(id, order)
+        val edit = editor.state.value!!
+        assertTrue(edit.canSave)
+        editor.confirm()
+        editor.reorderFiles(id, files)
+        assertEquals(order, editor.state.value!!.files)
+        advanceUntilIdle()
+        assertNull(editor.state.value)
+        assertEquals(moved, api.saveFiles(edit).imageIds)
+        assertEquals(listOf("GET", "GET", "PUT", "GET"), methods)
+    }
+
+    @Test fun replacingThenDraggingPhotosReportsIgnoredOrderWithoutResubmittingFiles() = runTest {
+        val files = listOf(Attachment(channel, "a.jpg"), Attachment(me, "b.jpg"))
+        val methods = mutableListOf<String>()
+        val api = MattermostEdits("fake") { request ->
+            methods += request.method
+            if (request.method == "PUT") {
+                val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+                assertEquals(listOf(me, channel), body.receiptFiles()?.toList())
+            }
+            if (methods.size < 3) response("old").toString() else photos("old", listOf(me, channel)).toString()
+        }
+        var saved: ChatPost? = null
+        val editor = PostEditor(this, api, StandardTestDispatcher(testScheduler), {}, savedFiles = { saved = it }) { _, _ -> }
+        editor.open(post, me)
+        runCurrent()
+        editor.detach(root)
+        files.forEach { assertTrue(editor.attach(id, it)) }
+        editor.reorderFiles(id, files.reversed())
+        editor.confirm()
+        advanceUntilIdle()
+        assertEquals(listOf(channel, me), saved?.imageIds)
+        assertTrue(editor.state.value!!.orderRejected)
+        assertFalse(editor.state.value!!.canSave)
+        editor.confirm()
+        advanceUntilIdle()
+        assertEquals(listOf("GET", "GET", "PUT", "GET", "GET"), methods)
+    }
+
+    @Test fun anotherDeviceReorderingOriginalsStopsAnOverwritingDrag() = runTest {
+        val wire = listOf(root, channel, me)
+        var reads = 0
+        val api = MattermostEdits("fake") { request ->
+            assertEquals("GET", request.method)
+            photos("old", wire).apply {
+                if (++reads == 2) put("file_ids", JSONArray(listOf(me, root, channel)))
+            }.toString()
+        }
+        val edit = api.load(EditState(post, me))
+        val reordered = listOf(edit.files[1], edit.files[0], edit.files[2])
+        assertTrue(runCatching { api.saveFiles(edit.copy(files = reordered)) }.exceptionOrNull() is EditConflict)
+        assertEquals(2, reads)
+    }
+
+    @Test fun missingPatchReceiptWithNewUploadsInServerOrderDoesNotResubmit() = runTest {
+        val files = listOf(Attachment(channel, "a.jpg"), Attachment(me, "b.jpg"))
+        val edit = EditState(post, me, "old", "old", originalIds = listOf(root),
+            files = files.reversed(), beforeReorder = files)
+        var reads = 0
+        val api = MattermostEdits("fake") { request ->
+            assertEquals("GET", request.method)
+            reads++
+            photos("old", listOf(me, channel)).put("file_ids", JSONArray(listOf(channel, me))).toString()
+        }
+        val error = runCatching { api.saveFiles(edit) }.exceptionOrNull()
+        assertEquals(listOf(channel, me), (error as EditOrderRejected).updated.imageIds)
+        assertEquals(3, reads)
+    }
+
     @Test fun replacingAllPhotosAcceptsTheServerOrderAndKeepsItInTheGallery() = runTest {
         val old = listOf(root, "o".repeat(26))
         val files = ('a'..'d').map { Attachment(it.toString().repeat(26), "photo.jpg") }
@@ -127,14 +222,35 @@ class MessageEditsTest {
         }
         editor.open(post, me)
         runCurrent()
+        assertEquals(old.reversed(), editor.state.value!!.files.map { it.id })
+        assertFalse(editor.state.value!!.canSave)
         old.forEach(editor::detach)
         files.forEach { assertTrue(editor.attach(id, it)) }
         editor.confirm()
         advanceUntilIdle()
         assertNull(editor.state.value)
-        assertEquals(ids.reversed(), saved?.imageIds)
+        assertEquals(ids, saved?.imageIds)
+        assertEquals(photos("Текст", ids.reversed()).toPost(id, channel).imageIds, saved?.imageIds)
         assertEquals(0, saved?.otherFiles)
         assertEquals(listOf("GET", "GET", "PUT"), methods)
+    }
+
+    @Test fun partialEditKeepsServerIdsWhileShowingThumbnailsInMetadataOrder() = runTest {
+        val old = listOf(root, channel, me)
+        val added = Attachment("x".repeat(26), "new.jpg")
+        val sent = listOf(root, me, added.id)
+        val api = MattermostEdits("fake") { request ->
+            if (request.method == "PUT") {
+                val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+                assertEquals(sent, body.receiptFiles()?.toList())
+                photos("old", sent).toString()
+            } else photos("old", old).toString()
+        }
+        val edit = api.load(EditState(post, me))
+        assertEquals(old.reversed(), edit.files.map { it.id })
+        assertFalse(edit.filesChanged)
+        val result = api.saveFiles(edit.copy(files = edit.files.filterNot { it.id == channel } + added))
+        assertEquals(sent.reversed(), result.imageIds)
     }
 
     @Test fun staleReadThenMetadataOnlyConfirmsReorderedFilesAndRetryDoesNotWrite() = runTest {

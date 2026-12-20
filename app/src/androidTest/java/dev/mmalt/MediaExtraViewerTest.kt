@@ -85,6 +85,26 @@ class MediaExtraViewerTest {
         compose.onNodeWithTag("media-viewer").assertDoesNotExist()
     }
 
+    @Test fun carouselAndViewerKeepMetadataOrderWhenFileIdsDiffer() {
+        val row = JSONObject("""{"create_at":1,"file_ids":["$photo","$next"],"metadata":{"files":[
+            {"id":"$next","mime_type":"image/gif"},{"id":"$clip","mime_type":"image/gif"},
+            {"id":"$photo","mime_type":"image/gif"}]}}""")
+        val ids = row.toPost("p".repeat(26), "c".repeat(26)).imageIds
+        compose.setContent {
+            CompositionLocalProvider(LocalMedia provides media, LocalStrings provides UiStrings.English) {
+                Column(Modifier.safeDrawingPadding()) { PostImages(ids) }
+            }
+        }
+        compose.onAllNodesWithTag("media-preview")[0].performClick()
+        compose.waitUntil(5000) { media.cached(next, MediaSize.Original) != null }
+        compose.onNodeWithText("1 / 2").assertIsDisplayed()
+        assertNull(media.cached(photo, MediaSize.Original))
+        compose.onNodeWithTag("gallery").performTouchInput { swipeLeft() }
+        compose.waitUntil(5000) { media.cached(photo, MediaSize.Original) != null }
+        compose.onNodeWithText("2 / 2").assertIsDisplayed()
+        assertFalse(requests.any { clip in it })
+    }
+
     @Test fun carouselOpensSelectedImageAndViewerDistinguishesTapZoomAndDismiss() {
         compose.setContent {
             CompositionLocalProvider(LocalMedia provides media, LocalStrings provides UiStrings.English) {

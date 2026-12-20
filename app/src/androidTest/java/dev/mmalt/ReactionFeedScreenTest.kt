@@ -87,6 +87,58 @@ class ReactionFeedScreenTest {
         }
     }
 
+    @Test fun cachedPhotosShowLocalizedLabelsOnlyWithoutAnAuthoredCaption() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val me = "m".repeat(26)
+        val actor = "a".repeat(26)
+        val channel = "c".repeat(26)
+        val directory = Directory(listOf(ChatChannel(channel, ChannelKind.Private, "Test", 10)),
+            me, names = mapOf(actor to "Alex"))
+        val key = "heart:$actor"
+        val images = listOf("i".repeat(26), "j".repeat(26), "k".repeat(26))
+        val single = ChatPost("p".repeat(26), channel, me, "", 11, imageIds = images.take(1), reactions = listOf(key))
+        val album = single.copy(id = "q".repeat(26), text = "  ", imageIds = images)
+        val mixed = album.copy(id = "r".repeat(26), otherFiles = 1, files = listOf(Attachment("d".repeat(26), "a.pdf")))
+        val reader = cachedFeed(scope, ReactionFeedState(listOf(
+            ReceivedReaction(single, key, 20, false, 25),
+            ReceivedReaction(album, key, 19, false, 25),
+            ReceivedReaction(mixed, key, 18, false, 25),
+        ), fetchedAt = 25).encodeFeed(me))
+        val ui = mutableStateOf(UiStrings.Russian)
+        val opened = mutableListOf<ChatPost>()
+        fun preview(post: ChatPost) = layout("received-preview-${post.id}").layoutInput.text.text
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalStrings provides ui.value) {
+                    ReactionFeedScreen(reader, directory, {}, { opened += it })
+                }
+            }
+            compose.runOnIdle { reader.updateDirectory(directory); reader.resume() }
+            compose.waitUntil(5000) { reader.state.value.entries.size == 3 }
+            assertEquals("[Изображение]", preview(single))
+            assertEquals("[Фото · 3]", preview(album))
+            assertEquals("[Фото · 3] [Вложения · 1]", preview(mixed))
+            compose.onNodeWithTag("received-preview-${single.id}", useUnmergedTree = true).performTouchInput { click() }
+            compose.runOnIdle {
+                assertEquals(listOf(single), opened)
+                ui.value = UiStrings.English
+            }
+            assertEquals("[Image]", preview(single))
+            assertEquals("[Photos · 3]", preview(album))
+            assertEquals("[Photos · 3] [Attachments · 1]", preview(mixed))
+            compose.runOnIdle {
+                reader.updateText(channel, single.id, "Image")
+                reader.updateText(channel, album.id, "Изображение")
+            }
+            assertEquals("Image", preview(single))
+            compose.runOnIdle { ui.value = UiStrings.Russian }
+            assertEquals("Image", preview(single))
+            assertEquals("Изображение", preview(album))
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test fun threeLinePreviewOnlyLoadsCustomEmojiThatFit() {
         val fixture = AnimatedReactionFixture()
         val catalog = CustomEmojiIndex(mapOf("custom_wave" to fixture.id))

@@ -35,15 +35,16 @@ internal class MattermostEdits(private val token: String, private val execute: s
     suspend fun load(edit: EditState): EditState {
         val row = request(edit.post, edit.self, null)
         val text = row.getString("message")
-        val ids = row.editFileIds()?.toList()?.takeUnless {
+        val ids = row.editFileIds()?.takeUnless {
             it.isEmpty() && row.isNull("file_ids") && row.optJSONObject("metadata")?.optJSONArray("files") == null &&
                 (edit.post.imageIds.isNotEmpty() || edit.post.files.isNotEmpty() || edit.post.otherFiles > 0)
         }
-        val known = row.optJSONObject("metadata")?.optJSONArray("files")?.attachments().orEmpty()
-        val files = ids.orEmpty().map { id ->
-            known.firstOrNull { it.id == id } ?: edit.post.files.firstOrNull { it.id == id } ?: Attachment(id, "")
+        val ordered = ids?.let { row.filesInDisplayOrder(it) }
+        val files = ordered.orEmpty().map { (id, file) ->
+            file?.toAttachment() ?: edit.post.files.firstOrNull { it.id == id } ?: Attachment(id, "")
         }
-        return edit.copy(original = text, text = text, busy = false, originalIds = ids, files = files)
+        return edit.copy(original = text, text = text, busy = false, originalIds = ordered?.keys?.toList(), files = files,
+            originalWireIds = ids?.toList())
     }
 
     // A partial or redacted list cannot safely replace all the attachments on a post.
@@ -65,12 +66,24 @@ internal class MattermostEdits(private val token: String, private val execute: s
         // A second device may have attached files since the editor was opened. Also recover
         // an interrupted response without submitting the same changes a second time.
         val current = request(edit.post, edit.self, null)
-        val existing = current.editFileIds()
+        val existing = current.editFileIds() ?: throw EditConflict()
         val text = current.getString("message")
+        val retained = edit.originalIds.filter { it in expected }
+        val added = ids.filterNot { it in edit.originalIds }
+        val moved = ids != retained + added || edit.beforeReorder?.let { it != edit.files } == true
+        val currentIds = existing.toList()
+        val originalIds = edit.originalWireIds ?: edit.originalIds
+        val alreadyMoved = currentIds == ids && currentIds != originalIds ||
+            current.filesInDisplayOrder(existing).let { it.values.none { file -> file == null } && it.keys.toList() == ids }
         var result = when {
-            existing == expected && text == edit.text -> current
+            existing == expected && text == edit.text && (!moved || alreadyMoved || added.isNotEmpty()) -> current
             existing != edit.originalIds.toSet() || text != edit.original -> throw EditConflict()
-            else -> request(edit.post, edit.self, edit.text, ids)
+            moved && currentIds != originalIds -> throw EditConflict()
+            else -> {
+                // Keep the server's original ID order unless the user moved retained thumbnails.
+                val order = if (moved) ids else existing.filter { it in expected } + added
+                request(edit.post, edit.self, edit.text, order)
+            }
         }
         // The server can return the same uploads in another order. A partial patch response
         // or an old first read calls for a bounded recheck, never a second write.
@@ -82,10 +95,12 @@ internal class MattermostEdits(private val token: String, private val execute: s
             val files = result.editFileIds()
             if (caption == edit.text && files == expected) {
                 // IDs alone prove membership, but the gallery also needs the image metadata.
-                val metadata = result.optJSONObject("metadata")?.optJSONArray("files")?.attachments().orEmpty()
+                val ordered = result.filesInDisplayOrder(files)
                 val complete = if (files.isEmpty()) result.optJSONArray("file_ids") != null || attempt > 0
-                    else files.all { id -> metadata.any { it.id == id } }
-                if (complete || attempt == 2) return fromResponse(result, edit, files)
+                    else ordered.values.none { it == null }
+                if (moved && ordered.keys.toList() != ids) {
+                    if (attempt == 2) throw EditOrderRejected(fromResponse(result, edit, ordered.keys))
+                } else if (complete || attempt == 2) return fromResponse(result, edit, ordered.keys)
             } else if (attempt == 2 && caption == edit.text) throw EditFilesRejected()
         }
         throw EditConflict()
@@ -128,12 +143,15 @@ internal class MattermostEdits(private val token: String, private val execute: s
 
 internal class EditConflict : IOException()
 internal class EditFilesRejected : IOException()
+internal class EditOrderRejected(val updated: ChatPost) : IOException()
 
 internal data class EditState(
     val post: ChatPost, val self: String, val original: String? = null, val text: String = "",
     val busy: Boolean = true, val error: Notice? = null,
     val originalIds: List<String>? = null, val files: List<Attachment> = emptyList(),
-    val conflict: Boolean = false, val filesRejected: Boolean = false,
+    val conflict: Boolean = false, val filesRejected: Boolean = false, val orderRejected: Boolean = false,
+    val beforeReorder: List<Attachment>? = null,
+    val originalWireIds: List<String>? = null,
 ) {
     val filesChanged get() = originalIds != null && files.map { it.id } != originalIds
     val canAttach get() = !busy && originalIds != null && files.size < MAX_ATTACHMENTS && !conflict
@@ -169,15 +187,25 @@ internal class PostEditor(
         if (!edit.busy) changes.value = edit.copy(text = text, error = null)
     }
 
-    fun attach(id: String, file: Attachment): Boolean {
+    fun attach(id: String, file: Attachment, upload: PendingUpload? = null): Boolean {
         val edit = changes.value?.takeIf { it.post.id == id && it.canAttach } ?: return false
-        if (edit.files.none { it.id == file.id }) changes.value = edit.copy(files = edit.files + file, error = null)
+        if (edit.files.none { it.id == file.id })
+            changes.value = edit.copy(files = edit.files.withUpload(file, upload), error = null,
+                beforeReorder = edit.beforeReorder?.withUpload(file, upload))
         return true
+    }
+
+    fun reorderFiles(id: String, files: List<Attachment>) {
+        val edit = changes.value ?: return
+        if (edit.post.id != id || edit.busy || edit.conflict || edit.originalIds == null ||
+            attachments?.pending?.value?.any { it.editId == id } == true || !files.isReorderingOf(edit.files)) return
+        changes.value = edit.copy(files = files.toList(), error = null, beforeReorder = edit.beforeReorder ?: edit.files)
     }
 
     fun detach(id: String) {
         val edit = changes.value ?: return
-        if (!edit.busy) changes.value = edit.copy(files = edit.files.filterNot { it.id == id }, error = null)
+        if (!edit.busy) changes.value = edit.copy(files = edit.files.filterNot { it.id == id }, error = null,
+            beforeReorder = edit.beforeReorder?.filterNot { it.id == id })
     }
 
     fun close() {
@@ -215,6 +243,9 @@ internal class PostEditor(
                 if (e is ChatHttpException && e.status == 401) {
                     changes.value = null
                     expired()
+                } else if (e is EditOrderRejected && changes.value === edit) {
+                    changes.value = edit.copy(busy = false, conflict = true, orderRejected = true)
+                    if (savedFiles != null) savedFiles.invoke(e.updated) else saved(e.updated, e.updated.text)
                 } else if (changes.value === edit) {
                     val error = when {
                         e is ChatHttpException && e.status in listOf(403, 404) -> Notice.CannotEdit
@@ -257,9 +288,8 @@ internal fun EditPostDialog(editor: PostEditor, directory: Directory) {
             Column {
                 if (edit.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (!loading) {
-                    if (reader != null) UploadStrip(reader, edit.files, items, saving || edit.conflict, editor::detach) {
-                        reader.uploadEdit(it, editor)
-                    }
+                    if (reader != null) UploadStrip(reader, edit.files, items, saving || edit.conflict, editor::detach,
+                        onReorder = { editor.reorderFiles(edit.post.id, it) }) { reader.uploadEdit(it, editor) }
                     var focused by remember { mutableStateOf(false) }
                     var field by remember(edit.post.id) {
                         mutableStateOf(TextFieldValue(edit.text, TextRange(edit.text.length)))
@@ -284,7 +314,10 @@ internal fun EditPostDialog(editor: PostEditor, directory: Directory) {
                         PeopleSuggestions(edit.post.channelId, field, ::change)
                     }
                 }
-                if (edit.filesRejected) Text(LocalStrings.current.mediaLabel(
+                if (edit.orderRejected) Text(LocalStrings.current.mediaLabel(
+                    "Attachments saved. The server returned a different order.",
+                    "Вложения сохранены. Сервер вернул их в другом порядке."), color = MaterialTheme.colorScheme.error)
+                else if (edit.filesRejected) Text(LocalStrings.current.mediaLabel(
                     "Text saved. The server did not confirm the attachment changes.",
                     "Текст сохранён. Сервер не подтвердил изменение вложений."), color = MaterialTheme.colorScheme.error)
                 else if (edit.conflict) Text(LocalStrings.current.mediaLabel(

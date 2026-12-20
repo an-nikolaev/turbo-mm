@@ -11,10 +11,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -33,14 +38,26 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +68,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 
 internal val LocalAttachments = staticCompositionLocalOf<AttachmentReader?> { null }
 
@@ -110,7 +128,7 @@ internal fun UploadPicker(enabled: Boolean, remaining: Int, add: (List<Uri>) -> 
         val request = PickVisualMediaRequest.Builder().setMediaType(type)
         try {
             if (remaining == 1) single.launch(request.build())
-            else multiple.launch(request.setMaxItems(remaining).build())
+            else multiple.launch(request.setMaxItems(remaining).setOrderedSelection(true).build())
         } catch (_: RuntimeException) {
             // Some OEM pickers advertise support but reject the launch.
             pickFiles(if (type == PickVisualMedia.ImageOnly) "image/*" else "video/*")
@@ -173,23 +191,121 @@ internal fun AttachmentStrip(target: MessageTarget, draft: MessageDraft, compose
     val reader = LocalAttachments.current ?: return
     val pending by reader.pending.collectAsStateWithLifecycle()
     val items = pending.filter { it.target == target && it.editId == null }
-    UploadStrip(reader, draft.files, items, draft.locked, { composer.detach(target, it) }, { reader.upload(it, composer) })
+    UploadStrip(reader, draft.files, items, draft.locked, { composer.detach(target, it) },
+        onReorder = if (draft.pendingId == null) ({ composer.reorderFiles(target, it) }) else null) {
+        reader.upload(it, composer)
+    }
+}
+
+// Measure once at pickup. During the gesture only the layers move, never the draft or the hit targets.
+private class UploadDrag(
+    val from: Int, widths: IntArray, gap: Int, touch: Float, private val scroll: ScrollState,
+) {
+    private val starts = widths.runningFold(0) { x, width -> x + width + gap }
+    private val centers = widths.indices.map { starts[it] + widths[it] / 2f }
+    private val step = (widths[from] + gap).toFloat()
+    private val initialScroll = scroll.value
+    var distance by mutableFloatStateOf(0f)
+    private val shifted get() = distance + scroll.value - initialScroll
+    private val initialTouch = starts[from] + touch - initialScroll
+    val finger get() = initialTouch + distance
+    val to by derivedStateOf { centers.indices.minBy { abs(centers[it] - centers[from] - shifted) } }
+
+    fun offset(index: Int): Float = when {
+        index == from -> shifted
+        index > from && index <= to -> -step
+        index < from && index >= to -> step
+        else -> 0f
+    }
+}
+
+@Composable
+private fun ScrollWhileDragging(drag: UploadDrag, scroll: ScrollState) {
+    val density = LocalDensity.current
+    val edge = minOf(with(density) { 32.dp.toPx() }, scroll.viewportSize / 4f)
+    // A pickup near the edge followed by a slight drift inwards must not start scrolling.
+    val threshold = with(density) { 4.dp.toPx() }
+    val end = when {
+        drag.finger < edge && drag.distance < -threshold -> 0
+        drag.finger > scroll.viewportSize - edge && drag.distance > threshold -> scroll.maxValue
+        else -> return
+    }
+    LaunchedEffect(end) {
+        val duration = (abs(end - scroll.value) * 3f / density.density).toInt()
+        if (duration > 0) scroll.animateScrollTo(end, tween(duration, easing = LinearEasing))
+    }
 }
 
 @Composable
 internal fun UploadStrip(
     reader: AttachmentReader, files: List<Attachment>, items: List<PendingUpload>, locked: Boolean,
-    detach: (String) -> Unit, retry: (Long) -> Unit,
+    detach: (String) -> Unit, onReorder: ((List<Attachment>) -> Unit)? = null, retry: (Long) -> Unit,
 ) {
     if (files.isEmpty() && items.isEmpty()) return
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 4.dp).testTag("upload-strip"),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (file in files) key(file.id) {
-            UploadTile(reader, file.id, file.name, locked, null, onRemove = { detach(file.id) })
+    val ui = LocalStrings.current
+    val scroll = rememberScrollState()
+    val haptic = LocalHapticFeedback.current
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val gap = 6.dp
+    val movable = !locked && files.size > 1 && items.isEmpty() && onReorder != null
+    val widths = remember(files, movable) { IntArray(files.size) }
+    var drag by remember(widths, rtl) { mutableStateOf<UploadDrag?>(null) }
+    val reorder by rememberUpdatedState(onReorder)
+    fun move(from: Int, to: Int) {
+        if (from != to) reorder?.invoke(files.toMutableList().apply { add(to, removeAt(from)) })
+    }
+    drag?.let { ScrollWhileDragging(it, scroll) }
+    val pending = items.groupBy { it.insertionIndex(files) }
+    Row(Modifier.padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.horizontalScroll(scroll).testTag("upload-strip"), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            for (index in 0..files.size) {
+                for (item in pending[index].orEmpty()) key(item.key) {
+                    UploadTile(reader, "pending-${item.key}", item.name, locked, item,
+                        onRemove = { reader.remove(item.key) }, onRetry = { retry(item.key) })
+                }
+                val file = files.getOrNull(index) ?: continue
+                key(file.id) {
+                    val held = drag?.from == index
+                    val tile = Modifier.testTag("upload-tile-${file.id}")
+                    val modifier = if (!movable) tile else tile.onPlaced { widths[index] = it.size.width }
+                        .semantics(mergeDescendants = true) {
+                            stateDescription = "${index + 1} ${ui.fileLabel("of", "из")} ${files.size}"
+                            customActions = buildList {
+                                if (index > 0) add(CustomAccessibilityAction(ui.fileLabel("Move earlier", "Переместить раньше")) {
+                                    move(index, index - 1); true
+                                })
+                                if (index < files.lastIndex) add(CustomAccessibilityAction(ui.fileLabel("Move later", "Переместить позже")) {
+                                    move(index, index + 1); true
+                                })
+                            }
+                        }
+                        .pointerInput(widths, rtl) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { touch ->
+                                    val x = if (rtl) size.width - touch.x else touch.x
+                                    drag = UploadDrag(index, widths, gap.roundToPx(), x, scroll)
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                },
+                                onDrag = { _, amount -> drag?.let { it.distance += if (rtl) -amount.x else amount.x } },
+                                onDragCancel = { drag = null },
+                                onDragEnd = { drag?.let { move(it.from, it.to) }; drag = null },
+                            )
+                        }
+                    val moving = if (drag == null) modifier else modifier.zIndex(if (held) 1f else 0f)
+                        .graphicsLayer {
+                            val offset = drag?.offset(index) ?: 0f
+                            translationX = if (rtl) -offset else offset
+                            alpha = if (held) .88f else 1f
+                        }
+                    UploadTile(reader, file.id, file.name, locked || drag != null, null, onRemove = { detach(file.id) },
+                        modifier = if (held) moving.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp)) else moving)
+                }
+            }
         }
-        for (item in items) key(item.key) {
-            UploadTile(reader, "pending-${item.key}", item.name, locked, item,
-                onRemove = { reader.remove(item.key) }, onRetry = { retry(item.key) })
+        if (movable) BoxWithConstraints {
+            if (maxWidth >= 110.dp) Text(ui.fileLabel("Hold and drag to reorder", "Зажмите и перетащите"),
+                Modifier.padding(start = 10.dp).widthIn(max = 140.dp).heightIn(max = 68.dp), maxLines = 3,
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -197,7 +313,7 @@ internal fun UploadStrip(
 @Composable
 private fun UploadTile(
     reader: AttachmentReader, id: String, name: String, locked: Boolean, item: PendingUpload?,
-    onRemove: () -> Unit, onRetry: () -> Unit = {},
+    onRemove: () -> Unit, onRetry: () -> Unit = {}, modifier: Modifier = Modifier,
 ) {
     val ui = LocalStrings.current
     val colors = MaterialTheme.colorScheme
@@ -220,7 +336,7 @@ private fun UploadTile(
         photo != null || name.isBlank() || SearchFileType.Images.accepts(name) -> 68.dp
         else -> 110.dp
     }
-    Box(Modifier.size(width, 68.dp).bringIntoViewRequester(request)
+    Box(modifier.size(width, 68.dp).bringIntoViewRequester(request)
         .clip(RoundedCornerShape(10.dp)).background(colors.surfaceContainerHigh)) {
         if (item != null && issue != null) {
             Column(Modifier.fillMaxHeight().padding(start = 8.dp, end = 36.dp).clickable(

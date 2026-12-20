@@ -54,7 +54,7 @@ class ChatDatabaseTest {
     @Test fun fileEditsPreserveTimelineOrderAndDoNotRecreateRemovedPosts() = runBlocking {
         cache.replaceDirectory(directory)
         latest("new", "old")
-        val updated = post("old").copy(text = "", imageIds = listOf("p".repeat(26)),
+        val updated = post("old").copy(text = "", imageIds = listOf("p".repeat(26), "a".repeat(26), "z".repeat(26)),
             files = listOf(Attachment("f".repeat(26), "test.txt")), otherFiles = 1)
         val local = cache as RoomChatCache
         local.updateAttachments(updated)

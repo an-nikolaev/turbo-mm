@@ -297,12 +297,19 @@ internal class MessageComposer(
         editor.keepDraft(draft.copy(priority = value), draft.files)
     }
 
-    fun attach(target: MessageTarget, file: Attachment): Boolean {
+    fun attach(target: MessageTarget, file: Attachment, upload: PendingUpload? = null): Boolean {
         val editor = editors[target] ?: return false
         val draft = editor.state.value
         if (draft.locked || draft.files.size >= MAX_ATTACHMENTS || file.id in draft.fileIds) return false
-        editor.keepDraft(draft, draft.files + file)
+        editor.keepDraft(draft, draft.files.withUpload(file, upload))
         return true
+    }
+
+    fun reorderFiles(target: MessageTarget, files: List<Attachment>) {
+        val editor = editors[target] ?: return
+        val draft = editor.state.value
+        if (!draft.locked && draft.pendingId == null && files.isReorderingOf(draft.files))
+            editor.keepDraft(draft, files.toList())
     }
 
     fun detach(target: MessageTarget, fileId: String) {

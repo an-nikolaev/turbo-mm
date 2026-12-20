@@ -60,6 +60,13 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.47.1")
+                Text(ui.channelText("При выборе нескольких фото сохраняется порядок из галереи. После загрузки зажмите миниатюру и перетащите её. Это работает и при редактировании.",
+                    "Photos keep the order returned by the picker. Once uploads finish, hold and drag a thumbnail to move it, including when editing a message."))
+                Text(ui.channelText("Фотографии в сообщении, галерее и редакторе идут в том же порядке, что при загрузке в Mattermost Mobile.",
+                    "Photos in messages, the gallery and the editor now follow the order used when Mattermost Mobile loads a post."))
+                Text(ui.channelText("В «Реакциях» фото без подписи отмечены как [Изображение] или [Фото · 3].",
+                    "In Reactions, photos without captions are marked [Image] or [Photos · 3]."))
                 ReleaseHeading("0.47.0")
                 Text(ui.channelText("При стабильном соединении Turbo MM реже загружает весь список чатов. Новые сообщения и реакции по-прежнему приходят сразу.",
                     "On a stable connection Turbo MM reloads the full chat list less often. New messages and reactions still arrive in real time."))

@@ -10,6 +10,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -63,11 +65,119 @@ class UploadStripTest {
         try {
             compose.setContent {
                 CompositionLocalProvider(LocalStrings provides ui) {
-                    UploadStrip(reader, listOf(Attachment("file", "")), emptyList(), false, {}, {})
+                    UploadStrip(reader, listOf(Attachment("file", "")), emptyList(), false, {}) {}
                 }
             }
             compose.onNodeWithText(ui.attachment).assertExists()
             compose.onNodeWithText(ui.loading).assertDoesNotExist()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    private fun TouchInjectionScope.holdAndDrag(distance: Float) {
+        down(percentOffset(.5f, .8f))
+        advanceEventTime(viewConfiguration.longPressTimeoutMillis + 100)
+        moveBy(Offset(distance, 0f))
+    }
+
+    @Test fun mixedWidthDragCommitsOnlyOnDropAndKeepsAccessibilityAndRemoval() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val reader = AttachmentReader(scope, context, OkHttpClient(), "test-only") {}
+        val a = Attachment("a", "a.png")
+        val b = Attachment("b", "b.pdf")
+        val c = Attachment("c", "c.png")
+        val files = mutableStateOf(listOf(a, b, c))
+        val moves = mutableListOf<List<Attachment>>()
+        var removed = ""
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalStrings provides UiStrings.English) {
+                    Box(Modifier.safeDrawingPadding()) {
+                        UploadStrip(reader, files.value, emptyList(), false, { removed = it },
+                            onReorder = { moves += it; files.value = it }) {}
+                    }
+                }
+            }
+            val tile = compose.onNodeWithTag("upload-tile-a")
+            tile.performTouchInput { holdAndDrag(184.dp.toPx()); cancel() }
+            compose.runOnIdle { assertTrue(moves.isEmpty()) }
+            tile.performTouchInput { holdAndDrag(184.dp.toPx()); up() }
+            compose.runOnIdle { assertEquals(listOf(listOf(b, c, a)), moves) }
+            val earlier = tile.fetchSemanticsNode().config[SemanticsActions.CustomActions].single()
+            assertEquals("Move earlier", earlier.label)
+            compose.runOnIdle { assertTrue(earlier.action()) }
+            compose.runOnIdle { assertEquals(listOf(b, a, c), files.value) }
+            compose.onNodeWithTag("detach-a").performTouchInput { click() }
+            compose.runOnIdle {
+                assertEquals("a", removed)
+                assertEquals(2, moves.size)
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun holdingAtEdgeScrollsToLastTileAndOrdinarySwipeOnlyScrolls() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val reader = AttachmentReader(scope, context, OkHttpClient(), "test-only") {}
+        val original = List(6) { Attachment("file$it", "$it.png") }
+        val files = mutableStateOf(original)
+        try {
+            compose.setContent {
+                Box(Modifier.safeDrawingPadding().width(188.dp)) {
+                    UploadStrip(reader, files.value, emptyList(), false, {}, onReorder = { files.value = it }) {}
+                }
+            }
+            val first = compose.onNodeWithTag("upload-tile-file0")
+            val strip = compose.onNodeWithTag("upload-strip")
+            // Start inside the right edge and move slightly towards the middle.
+            strip.performTouchInput {
+                down(Offset(172.dp.toPx(), 54.dp.toPx()))
+                advanceEventTime(viewConfiguration.longPressTimeoutMillis + 100)
+                moveBy(Offset(-6.dp.toPx(), 0f))
+            }
+            compose.mainClock.advanceTimeBy(1000)
+            strip.performTouchInput { up() }
+            first.assertIsDisplayed()
+            compose.runOnIdle { assertEquals(original, files.value) }
+            first.performTouchInput { holdAndDrag(144.dp.toPx()) }
+            compose.mainClock.advanceTimeBy(2000)
+            compose.runOnIdle { assertEquals(original, files.value) }
+            strip.performTouchInput { up() }
+            val expected = original.drop(1) + original.first()
+            compose.runOnIdle { assertEquals(expected, files.value) }
+            first.assertIsDisplayed()
+            strip.performTouchInput { swipeRight() }
+            first.assertIsNotDisplayed()
+            compose.runOnIdle { assertEquals(expected, files.value) }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun pendingTilesRetainTheirPlaceAndReorderingRequiresUnlockedReadyFiles() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val reader = AttachmentReader(scope, context, OkHttpClient(), "test-only") {}
+        val files = listOf(Attachment("a", "a.png"), Attachment("b", "b.png"))
+        val items = mutableStateOf(listOf(PendingUpload(1, target, Uri.EMPTY, precedingIds = setOf("a"))))
+        val locked = mutableStateOf(false)
+        try {
+            compose.setContent {
+                Box(Modifier.safeDrawingPadding()) {
+                    UploadStrip(reader, files, items.value, locked.value, {}, onReorder = { error("Unexpected move") }) {}
+                }
+            }
+            fun left(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.left
+            assertTrue(left("detach-a") < left("cancel-upload-1"))
+            assertTrue(left("cancel-upload-1") < left("detach-b"))
+            val tile = compose.onNodeWithTag("upload-tile-a")
+            assertFalse(SemanticsActions.CustomActions in tile.fetchSemanticsNode().config)
+            tile.performTouchInput { holdAndDrag(144.dp.toPx()); up() }
+            compose.runOnIdle { items.value = emptyList(); locked.value = true }
+            assertFalse(SemanticsActions.CustomActions in tile.fetchSemanticsNode().config)
+            tile.performTouchInput { holdAndDrag(74.dp.toPx()); up() }
+            compose.onNodeWithTag("detach-a").assertIsNotEnabled()
         } finally {
             scope.cancel()
         }
@@ -105,7 +215,7 @@ class UploadStripTest {
                 MaterialTheme {
                     Box(Modifier.safeDrawingPadding()) {
                         UploadStrip(reader, draft.collectAsState().value.files, reader.pending.collectAsState().value,
-                            false, { composer.detach(target, it) }, { reader.upload(it, composer) })
+                            false, { composer.detach(target, it) }) { reader.upload(it, composer) }
                     }
                 }
             }
@@ -148,13 +258,14 @@ class UploadStripTest {
         val scope = CoroutineScope(Dispatchers.Main.immediate)
         val reader = AttachmentReader(scope, context, OkHttpClient(), "test-only") {}
         val ready = (1..4).map { Attachment("file$it", "report-with-a-long-name-$it.pdf") }
-        val pending = mutableStateOf(PendingUpload(7, target, Uri.EMPTY, "long-document-name.pdf", TransferProgress(3, 10)))
+        val pending = mutableStateOf(PendingUpload(7, target, Uri.EMPTY, "long-document-name.pdf", TransferProgress(3, 10),
+            precedingIds = ready.map { it.id }.toSet()))
         var retried = 0L
         try {
             compose.setContent {
                 MaterialTheme {
                     Box(Modifier.safeDrawingPadding().width(200.dp)) {
-                        UploadStrip(reader, ready, listOf(pending.value), false, {}, { retried = it })
+                        UploadStrip(reader, ready, listOf(pending.value), false, {}) { retried = it }
                     }
                 }
             }

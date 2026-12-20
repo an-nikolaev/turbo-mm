@@ -1,5 +1,6 @@
 package dev.mmalt
 
+import android.net.Uri
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
@@ -282,6 +283,118 @@ class AttachmentUiTest {
                 assertTrue(draft.value.files.isEmpty())
             }
         } finally { scope.cancel() }
+    }
+
+    private val picks = listOf("z", "b", "m").map { Attachment(it.repeat(26), "$it.pdf", 4) }
+
+    private fun retrySelection(test: (CoroutineScope, AttachmentReader, List<Uri>) -> Unit) = runBlocking<Unit> {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val attempts = CopyOnWriteArrayList<String>()
+        val uploads = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val (code, data) = if (request.method == "POST") {
+                val body = Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+                val picked = picks.singleOrNull { "filename=\"${it.name}\"" in body }
+                    ?: throw IOException("Unexpected multipart filename")
+                attempts.add(picked.name)
+                if (picked == picks.first() && attempts.count { it == picked.name } == 1) 500 to ""
+                else 201 to """{"file_infos":[${picked.toJson()}]}"""
+            } else 200 to "test"
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(code).message("Synthetic").body(data.toResponseBody()).build()
+        }.build()
+        val reader = AttachmentReader(scope, context, uploads, "test-only") {}
+        try {
+            reader.view(file, {}) { _, temp ->
+                val uris = picks.map {
+                    FileProvider.getUriForFile(context, "${context.packageName}.attachments", temp, it.name)
+                }
+                test(scope, reader, uris)
+                assertEquals(picks.map { it.name } + picks.first().name, attempts.toList())
+            }
+        } finally { scope.cancel() }
+    }
+
+    private fun failedFirst(reader: AttachmentReader): Long {
+        compose.waitUntil(5000) { reader.pending.value.singleOrNull()?.issue == TransferIssue.Failed }
+        val pending = reader.pending.value.single()
+        assertEquals(picks.first().name, pending.name)
+        return pending.key
+    }
+
+    @Test fun retryInEditRestoresPickerOrderInEditorAndPatch() = retrySelection { scope, reader, uris ->
+        val user = "u".repeat(26)
+        val post = ChatPost("p".repeat(26), "c".repeat(26), user, "caption", 5)
+        val patches = CopyOnWriteArrayList<List<String>>()
+        val api = MattermostEdits("fake") { request ->
+            val attached = if (request.method == "PUT") {
+                val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+                val ids = body.getJSONArray("file_ids")
+                patches.add(List(ids.length()) { ids.getString(it) })
+                picks
+            } else emptyList()
+            JSONObject().put("id", post.id).put("channel_id", post.channelId).put("user_id", user)
+                .put("message", post.text).put("create_at", 5).put("file_ids", JSONArray(attached.map { it.id }))
+                .put("metadata", JSONObject().put("files", JSONArray(attached.map { it.toJson() }))).toString()
+        }
+        val editor = PostEditor(scope, api, Dispatchers.IO, {}, reader) { _, _ -> }
+        val directory = Directory(listOf(ChatChannel(post.channelId, ChannelKind.Public, "Room", 5)), user)
+        compose.setContent { MaterialTheme { EditPostDialog(editor, directory) } }
+        compose.runOnIdle { editor.open(post, user) }
+        compose.waitUntil(5000) { editor.state.value?.canAttach == true }
+        compose.runOnIdle { assertTrue(reader.addToEdit(post.id, uris, editor)) }
+        val key = failedFirst(reader)
+        assertEquals(picks.drop(1), editor.state.value?.files)
+        compose.onNodeWithTag("edit-save").assertIsNotEnabled()
+        compose.runOnIdle { reader.uploadEdit(key, editor) }
+        compose.waitUntil(5000) { reader.pending.value.isEmpty() }
+        assertEquals(picks, editor.state.value?.files)
+        compose.onNodeWithTag("edit-save").assertIsEnabled().performClick()
+        compose.waitUntil(5000) { editor.state.value == null }
+        assertEquals(listOf(picks.map { it.id }), patches.toList())
+    }
+
+    @Test fun retryInReplyKeepsOrderAfterRemovalAndLeavesChannelAlone() = retrySelection { scope, reader, uris ->
+        val cache = object : FeatureCache {
+            override suspend fun read(key: String): String? = null
+            override suspend fun write(key: String, data: String) {}
+            override suspend fun remove(key: String) {}
+        }
+        val posts = CopyOnWriteArrayList<List<String>>()
+        val sender = MattermostSender("fake") { request ->
+            val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+            val ids = body.getJSONArray("file_ids")
+            posts.add(List(ids.length()) { ids.getString(it) })
+            body.put("id", "s".repeat(26)).toString()
+        }
+        val composer = MessageComposer(scope, cache, sender, {})
+        val target = MessageTarget("c".repeat(26), "p".repeat(26))
+        val channel = MessageTarget(target.channelId)
+        compose.setContent {
+            CompositionLocalProvider(LocalAttachments provides reader, LocalComposer provides composer) {
+                MaterialTheme { Column(Modifier.safeDrawingPadding()) { MessageInput(target.channelId, target.rootId) } }
+            }
+        }
+        val reply = compose.runOnIdle { composer.open(target) }
+        val other = compose.runOnIdle { composer.open(channel) }
+        compose.waitUntil(5000) { !reply.value.loading && !other.value.loading }
+        compose.runOnIdle { assertTrue(reader.add(target, uris, composer)) }
+        val key = failedFirst(reader)
+        assertEquals(picks.drop(1), reply.value.files)
+        compose.onNodeWithTag("send-message").assertIsNotEnabled()
+        compose.runOnIdle {
+            composer.detach(target, picks[1].id)
+            assertTrue(composer.attach(channel, file))
+            reader.upload(key, composer)
+        }
+        compose.waitUntil(5000) { reader.pending.value.isEmpty() }
+        val expected = listOf(picks.first(), picks.last())
+        assertEquals(expected, reply.value.files)
+        compose.onNodeWithTag("send-message").assertIsEnabled().performClick()
+        compose.waitUntil(5000) { posts.isNotEmpty() && !reply.value.sending }
+        assertEquals(listOf(expected.map { it.id }), posts.toList())
+        assertTrue(reply.value.files.isEmpty())
+        assertEquals(listOf(file), other.value.files)
     }
 
     @Test fun providerUploadIsScopedToThreadAndCanBeRemovedWithoutSending() = runBlocking<Unit> {

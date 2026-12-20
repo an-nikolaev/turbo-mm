@@ -92,22 +92,25 @@ class UploadPickerTest {
             assertTrue(contract is PickMultipleVisualMedia)
             val request = input as PickVisualMediaRequest
             assertEquals(3, request.maxItems)
+            assertTrue(request.isOrderedSelection)
             filters += request.mediaType
-            if (filters.size == 1) emptyList() else listOf(first, second)
+            if (filters.size == 1) emptyList() else listOf(second, first)
         }
         choose("photo", "Photo")
         compose.runOnIdle { assertTrue(added.isEmpty()) }
         choose("video", "Video")
         compose.runOnIdle {
             assertEquals(listOf(PickVisualMedia.ImageOnly, PickVisualMedia.VideoOnly), filters)
-            assertEquals(listOf(listOf(first, second)), added)
+            assertEquals(listOf(listOf(second, first)), added)
         }
     }
 
     @Test fun oneSlotUsesSingleMediaPickerAndReturnsOneUri() {
         show(remaining = 1, language = UiStrings.Russian) { contract, input ->
             assertTrue(contract is PickVisualMedia)
-            assertEquals(PickVisualMedia.ImageOnly, (input as PickVisualMediaRequest).mediaType)
+            val request = input as PickVisualMediaRequest
+            assertEquals(PickVisualMedia.ImageOnly, request.mediaType)
+            assertFalse(request.isOrderedSelection)
             listOf(first)
         }
         choose("photo", "Фото")
