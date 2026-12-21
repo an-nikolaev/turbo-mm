@@ -13,6 +13,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -111,6 +112,78 @@ class PeopleUiTest {
             }
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test fun lastOnlineRequiresServerOptInAndSharesTheComposerConfig() = runBlocking<Unit> {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        for (config in listOf("{}", """{"EnableLastActiveTime":"false"}""", """{"EnableLastActiveTime":true}""")) {
+            requests.clear()
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                requests += chain.request().url.encodedPath
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("Synthetic").body(config.toResponseBody()).build()
+            }.build()
+            val media = ChatMedia(context, client, "test-only") {}
+            try {
+                media.supportsPriority()
+                assertEquals(config.contains("true"), media.allowsLastActiveTime())
+                assertEquals(listOf("/api/v4/config/client"), requests.toList())
+            } finally { media.close() }
+        }
+    }
+
+    @Test fun mentionProfileShowsLastOnlineAndHidesItOnPresenceOrPrivacyChanges() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val at = System.currentTimeMillis() - 5 * 60_000L
+        val account = AccountApi("fake") { request ->
+            val path = request.url.encodedPath.removePrefix("/api/v4")
+            requests += path
+            when (path) {
+                "/users/username/alex" -> profile
+                "/users/status/ids" -> """[{"user_id":"$alex","status":"away","last_activity_at":$at}]"""
+                else -> error("Unexpected request")
+            }
+        }
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val path = chain.request().url.encodedPath
+            requests += path
+            val config = path == "/api/v4/config/client"
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(if (config) 200 else 404).message("Synthetic")
+                .body((if (config) """{"EnableLastActiveTime":"true"}""" else "").toResponseBody()).build()
+        }.build()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val media = ChatMedia(context, client, "test-only") {}
+        val people = PeopleReader(scope, account, TypingSender(), {})
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalPeople provides people, LocalMedia provides media, LocalStrings provides UiStrings.English) {
+                    PeopleHost(directory, team) { true }
+                }
+            }
+            compose.runOnIdle { people.mention("alex") }
+            val label = compose.onNodeWithTag("profile-last-online")
+            fun awaitLabel() = compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("profile-last-online").fetchSemanticsNodes().isNotEmpty()
+            }
+            awaitLabel()
+            label.assertIsDisplayed().assertTextEquals("Last online 5 minutes ago")
+            compose.onNodeWithText("Away").assertIsDisplayed()
+            compose.onNodeWithText("On vacation").assertIsDisplayed()
+            compose.runOnIdle { people.onEvent(PeopleEvent.Status(alex, Presence.Online)) }
+            label.assertDoesNotExist()
+            compose.runOnIdle { people.onEvent(PeopleEvent.Status(alex, Presence.Offline, at)) }
+            awaitLabel()
+            compose.runOnIdle { people.onEvent(PeopleEvent.Profile(alex, null, showLastActive = false)) }
+            label.assertDoesNotExist()
+            assertEquals(1, requests.count { it == "/users/username/alex" })
+            assertFalse(requests.contains("/users/$alex"))
+            assertEquals(1, requests.count { it == "/api/v4/config/client" })
+            assertEquals(1, requests.count { it == "/users/status/ids" })
+        } finally {
+            scope.cancel()
+            media.close()
         }
     }
 

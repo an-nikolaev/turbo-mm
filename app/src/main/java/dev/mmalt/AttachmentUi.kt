@@ -313,7 +313,7 @@ internal fun UploadStrip(
 @Composable
 private fun UploadTile(
     reader: AttachmentReader, id: String, name: String, locked: Boolean, item: PendingUpload?,
-    onRemove: () -> Unit, onRetry: () -> Unit = {}, modifier: Modifier = Modifier,
+    onRemove: () -> Unit, modifier: Modifier = Modifier, onRetry: () -> Unit = {},
 ) {
     val ui = LocalStrings.current
     val colors = MaterialTheme.colorScheme

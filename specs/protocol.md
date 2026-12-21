@@ -58,6 +58,8 @@
 
 ## Поиск и дополнительные возможности
 
+- При нажатии на личное упоминание выполнить `GET /users/username/{username}`. Сверить логин без учёта регистра, ID и отсутствие удаления у полученного пользователя. При отмене или смене учётной записи игнорировать запоздалый ответ.
+- В пакетном запросе `POST /users/status/ids` читать `last_activity_at` в миллисекундах. Для показа требуется `EnableLastActiveTime=true` в конфигурации сервера. Скрыть время при `props.show_last_active=false`, статусе «В сети», вручную выбранной невидимости или отсутствии корректной отметки времени.
 - `POST /posts/search` и `POST /files/search`. Передать `terms`, `is_or_search`, `include_deleted_channels=false`, `time_zone_offset` в секундах, `page` и `per_page`. Обычно по 60, для упоминаний по 25. Результат постов устроен как страница истории. У файлов словарь `file_infos`. Дозагрузить посты по массиву ID через `POST /posts/ids`. Проверить, что файл по-прежнему прикреплён.
 - `GET /users/me/posts/flagged?page={i}&per_page=50` и `GET /users/me/preferences/flagged_post`. Для изменений передать массив записей с `user_id`, `category = flagged_post`, `name = ID поста`, `value = "true"` в `PUT /users/me/preferences` или `POST /users/me/preferences/delete`.
 - `POST /reactions` принимает `user_id`, `post_id`, `emoji_name`. Удаление через `DELETE /users/{u}/posts/{p}/reactions/{name}`. Каталог эмодзи — `GET /emoji?page={i}&per_page={n}&sort=name`, изображение — `GET /emoji/{id}/image`. Лента реакций соединяет события и поиск последних собственных постов с фильтром `from:`.

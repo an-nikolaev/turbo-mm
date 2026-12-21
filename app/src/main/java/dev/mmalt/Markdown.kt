@@ -57,7 +57,7 @@ private val emoticons = mapOf(
 private val emoticonPattern = emoticons.keys.joinToString("|") { Regex.escape(it) }
 private val longestEmoticon = emoticons.keys.maxOf { it.length }
 private val inlineToken = Regex(
-    """${webLink.pattern}|(?<![\p{L}\p{N}._+@-])@[a-z0-9][a-z0-9._-]{0,63}|:[a-z0-9_+-]{1,64}:""" +
+    """${webLink.pattern}|(?<![\p{L}\p{N}._+@/-])@$MENTION_USERNAME(?![\p{L}\p{N}._@-])|:[a-z0-9_+-]{1,64}:""" +
         """|(?<![\p{L}\p{N}_/~@-])~$CHANNEL_SLUG(?![\p{L}\p{N}_~-])""" +
         """|(?=[:;x<])(?<!\S)(?:$emoticonPattern)(?=$|[\s?])""",
     RegexOption.IGNORE_CASE,

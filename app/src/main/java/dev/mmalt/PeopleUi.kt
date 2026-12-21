@@ -4,9 +4,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,8 +77,32 @@ internal fun PeopleHost(directory: Directory, workspace: String?, onOpen: suspen
     }
     val dialog = people.dialog ?: return
     key(dialog) {
-        AppTheme(active = false) { PeopleDialogContent(people, dialog, onOpen) }
+        AppTheme(active = false) {
+            if (dialog is PeopleDialog.Mention) MentionLookup(people, dialog)
+            else PeopleDialogContent(people, dialog, onOpen)
+        }
     }
+}
+
+@Composable
+private fun MentionLookup(people: PeopleReader, target: PeopleDialog.Mention) {
+    val ui = LocalStrings.current
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(people, target, failed) {
+        if (!failed) failed = !people.resolveMention(target)
+    }
+    AlertDialog(
+        onDismissRequest = { people.dialog = null },
+        title = { Text("@${target.username}") },
+        text = {
+            if (failed) Text(ui.peopleText("Profile unavailable", "Профиль недоступен"))
+            else LinearProgressIndicator(Modifier.fillMaxWidth())
+        },
+        confirmButton = {
+            if (failed) TextButton(onClick = { failed = false }) { Text(ui.retry) }
+        },
+        dismissButton = { TextButton(onClick = { people.dialog = null }) { Text(ui.close) } },
+    )
 }
 
 @Composable

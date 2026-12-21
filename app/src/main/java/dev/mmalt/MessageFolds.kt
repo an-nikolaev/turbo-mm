@@ -8,6 +8,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,26 +53,38 @@ internal class MessageFolds(private val list: LazyListState) {
         if (clipped) collapsed += id else collapsed -= id
     }
 
+    fun retainThreadAnchor(root: ChatPost?, replies: List<ChatPost>) {
+        val id = paddedFor ?: return
+        val post = root?.takeIf { it.id == id } ?: replies.firstOrNull { it.id == id }
+        if (post == null || post.deleted || post.text.isEmpty() && !post.hasBotCards) releaseAnchor(id)
+    }
+
+    fun releaseAnchor(id: String) {
+        if (paddedFor != id) return
+        paddedFor = null
+        extraTopPx = 0
+    }
+
     fun anchor(id: String, delta: Int) {
         val layout = list.layoutInfo
         val item = layout.visibleItemsInfo.firstOrNull { it.key == id } ?: return
-        if (!layout.reverseLayout) {
-            // Normal lists already grow downwards. On collapse bring an offscreen start back.
-            if (delta < 0 && item.offset < 0) list.requestScrollToItem(item.index)
-            return
-        }
-        // Reverse lists measure offsets from the bottom. Reserve any unused space at the
-        // top of a short conversation, otherwise LazyColumn would clamp the new offset.
+        // A short, bottom-aligned conversation would push the start of the text up.
+        // Reserve its free space above the first row while the message is expanded.
         if (delta > 0 && !list.canScrollForward && !list.canScrollBackward) {
-            val last = layout.visibleItemsInfo.last()
-            val free = layout.viewportEndOffset - layout.afterContentPadding - last.offset - last.size
+            val free = if (layout.reverseLayout) {
+                val last = layout.visibleItemsInfo.last()
+                layout.viewportEndOffset - layout.afterContentPadding - last.offset - last.size
+            } else layout.visibleItemsInfo.first().offset
             if (free > 0) {
                 paddedFor = id
                 extraTopPx = free
             }
-        } else if (delta < 0 && paddedFor == id) {
-            paddedFor = null
-            extraTopPx = 0
+        } else if (delta < 0) {
+            releaseAnchor(id)
+        }
+        if (!layout.reverseLayout) {
+            if (delta < 0 && item.offset < 0) list.requestScrollToItem(item.index)
+            return
         }
         val offset = delta - item.offset
         val top = item.size + delta - layout.viewportEndOffset + layout.afterContentPadding
@@ -80,7 +93,8 @@ internal class MessageFolds(private val list: LazyListState) {
     }
 }
 
-private class MessageMeasure(var hidden: Int = 0) {
+private class MessageMeasure {
+    var hidden by mutableIntStateOf(-1)
     var clipped by mutableStateOf(false)
 }
 
@@ -101,6 +115,9 @@ internal fun CollapsibleMessage(post: ChatPost, folds: MessageFolds) {
     var expanded by rememberSaveable(post.id) { mutableStateOf(false) }
     val ui = LocalStrings.current
     val measured = remember(post.id) { MessageMeasure() }
+    // Changing list padding inside a child's measure pass leaves the old offset in that
+    // layout. Release it after measurement, only when the expanded text actually fits.
+    if (expanded && measured.hidden == 0) SideEffect { folds.releaseAnchor(post.id) }
     DisposableEffect(folds, post.id) {
         val unregister = folds.register(post.id) {
             if (expanded || measured.hidden <= 0) false else {

@@ -26,6 +26,14 @@ class MarkdownTest {
         assertEquals(text.replace(":+1:", "👍").replace(":rocket:", "🚀"), readMarkdown(text).preview)
     }
 
+    @Test fun mentionsRequireCompleteNamesOutsideLinksAddressesPathsAndCode() {
+        val text = "(**@Alex.Smith**), @two_users-3. user@example.org /@path @abc@host @userя " +
+            "`@literal` [@label](https://example.org) ![@alt](https://example.org/image) @" + "a".repeat(65)
+        val tokens = spans(text)
+        assertEquals(listOf("@Alex.Smith", "@two_users-3"), tokens.filter { it.mention }.map { it.text })
+        assertEquals("https://example.org/", tokens.single { it.text == "@label" }.link)
+    }
+
     @Test fun textFacesUseMattermostGlyphsInMessagesAndPreviews() {
         val text = ":D :-D :d :-d :) :-) ;) ;-) :O :-o :] :-] X-D :p :-P :[ :-@ :( :-( :'( :’-( :/ :-s :| :-$ :-x <3 </3"
         val expected = "😄 😄 😄 😄 🙂 🙂 😉 😉 😮 😱 😏 😏 😝 😛 😛 😡 😡 🙁 🙁 😢 😢 😕 😖 😐 😳 😷 ❤️ 💔"

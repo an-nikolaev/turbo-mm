@@ -60,6 +60,13 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.48.0")
+                Text(ui.channelText("Нажмите на @логин в сообщении, чтобы открыть профиль. Если сервер разрешает, в профиле видно, когда человек был в сети.",
+                    "Tap a @username in a message to open the profile. When available, the profile shows when the person was last online."))
+                Text(ui.channelText("Редактор сообщений теперь занимает весь экран. Форматирование и вложения доступны над клавиатурой.",
+                    "Edit messages in full screen, with formatting and attachments above the keyboard."))
+                Text(ui.channelText("В коротком треде исходное сообщение и ответы располагаются прямо над полем ввода. Плашку «Пока нет ответов» убрали.",
+                    "Short threads now sit just above the reply box, including the original post. The “No replies yet” label is gone."))
                 ReleaseHeading("0.47.1")
                 Text(ui.channelText("При выборе нескольких фото сохраняется порядок из галереи. После загрузки зажмите миниатюру и перетащите её. Это работает и при редактировании.",
                     "Photos keep the order returned by the picker. Once uploads finish, hold and drag a thumbnail to move it, including when editing a message."))

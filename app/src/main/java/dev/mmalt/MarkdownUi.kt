@@ -132,8 +132,9 @@ private fun styled(spans: List<MarkdownSpan>, interactive: Boolean = true): Anno
     val codeBackground = colors.onBackground.copy(alpha = .085f)
     val username = LocalUsername.current
     val onChatLink = if (interactive) LocalChatLink.current else null
-    return remember(spans, accent, codeBackground, username, onChatLink) {
-        annotatedMarkdown(spans, accent, codeBackground, username, onChatLink)
+    val people = if (interactive) LocalPeople.current else null
+    return remember(spans, accent, codeBackground, username, onChatLink, people) {
+        annotatedMarkdown(spans, accent, codeBackground, username, onChatLink, people?.let { it::mention })
     }
 }
 
@@ -163,6 +164,7 @@ private fun inlineEmojis(spans: List<MarkdownSpan>): Map<String, InlineTextConte
 internal fun annotatedMarkdown(
     spans: List<MarkdownSpan>, accent: Color, codeBackground: Color, username: String,
     onChatLink: ((ChatLink) -> Unit)? = {},
+    onMention: ((String) -> Unit)? = null,
 ): AnnotatedString = buildAnnotatedString {
     var emojiCount = 0
     for (run in spans) {
@@ -198,6 +200,11 @@ internal fun annotatedMarkdown(
                 addLink(LinkAnnotation.Clickable(run.text, styles) { onChatLink(target) }, start, length)
             } else if (run.link != null) {
                 addLink(LinkAnnotation.Url(run.link, styles), start, length)
+            }
+        } else if (run.mention && onMention != null) {
+            val login = run.text.drop(1).lowercase()
+            if (login.isPersonalUsername()) {
+                addLink(LinkAnnotation.Clickable(run.text) { onMention(login) }, start, length)
             }
         }
     }

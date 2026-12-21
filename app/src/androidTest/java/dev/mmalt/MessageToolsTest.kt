@@ -124,6 +124,44 @@ class MessageToolsTest {
         }
     }
 
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+    @Test fun fullScreenEditorKeepsSaveAboveTheFieldAndCancelsWithoutWriting() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val directory = Directory(listOf(ChatChannel(channel, ChannelKind.Direct, "Test", 10)), user)
+        val api = MattermostEdits("fake") { request ->
+            assertEquals("GET", request.method)
+            JSONObject().put("id", id).put("channel_id", channel).put("user_id", user)
+                .put("message", "Short").toString()
+        }
+        val editor = PostEditor(scope, api, Dispatchers.IO, {}) { _, _ -> fail("Unexpected save") }
+        try {
+            compose.setContent {
+                Box(Modifier.fillMaxSize().testTag("edit-host"))
+                // Compare against the host window without a device-specific keyboard height.
+                InterceptPlatformTextInput(interceptor = { _, _ -> awaitCancellation() }) {
+                    MaterialTheme { EditPostDialog(editor, directory) }
+                }
+            }
+            compose.runOnIdle { editor.open(post, user) }
+            compose.waitUntil(5000) { editor.state.value?.original != null }
+            fun bounds(tag: String) = compose.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val host = bounds("edit-host")
+            val screen = bounds("edit-screen")
+            val field = bounds("edit-text")
+            assertTrue("screen=$screen host=$host", screen.width >= host.width && screen.height >= host.height)
+            assertTrue("field=$field screen=$screen", field.width > screen.width * .8f && field.height > screen.height * .5f)
+            assertTrue(bounds("edit-save").bottom <= field.top)
+            assertTrue(bounds("edit-actions").top >= field.bottom)
+            compose.onNodeWithTag("edit-text").assertIsFocused().performTextReplacement("Not saved")
+            compose.onNodeWithTag("edit-save").assertIsEnabled()
+            compose.onNodeWithTag("edit-cancel").performClick()
+            compose.onNodeWithTag("edit-screen").assertDoesNotExist()
+            assertNull(editor.state.value)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test fun longEditKeepsFormattingVisibleBelowTheField() {
         val scope = CoroutineScope(Dispatchers.Main.immediate)
         val directory = Directory(listOf(ChatChannel(channel, ChannelKind.Direct, "Тест", 10)), user)

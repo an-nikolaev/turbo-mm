@@ -6,14 +6,22 @@ import kotlinx.coroutines.flow.asSharedFlow
 import org.json.JSONObject
 
 internal sealed interface PeopleEvent {
-    data class Status(val user: String, val presence: Presence) : PeopleEvent
-    data class Profile(val user: String, val custom: UserStatus?) : PeopleEvent
+    data class Status(val user: String, val presence: Presence, val lastActivityAt: Long? = null) : PeopleEvent
+    data class Profile(val user: String, val custom: UserStatus?, val showLastActive: Boolean? = null) : PeopleEvent
     data class Typing(val user: String, val target: MessageTarget, val active: Boolean) : PeopleEvent
 }
 
-internal fun JSONObject.peopleEvent(event: String, channel: String?): PeopleEvent? {
+internal fun JSONObject.presenceEvent(): PeopleEvent.Status? {
     val user = optString("user_id").takeIf(threadIdPattern::matches) ?: return null
-    if (event == "status_change") return Presence.parse(optString("status"))?.let { PeopleEvent.Status(user, it) }
+    val presence = Presence.parse(optString("status")) ?: return null
+    val last = if (presence == Presence.Online || presence == Presence.Offline && optBoolean("manual")) null
+        else optString("last_activity_at").toLongOrNull()?.takeIf { it > 0 }
+    return PeopleEvent.Status(user, presence, last)
+}
+
+internal fun JSONObject.peopleEvent(event: String, channel: String?): PeopleEvent? {
+    if (event == "status_change") return presenceEvent()
+    val user = optString("user_id").takeIf(threadIdPattern::matches) ?: return null
     val id = (channel ?: optString("channel_id")).takeIf(threadIdPattern::matches) ?: return null
     val root = if (isNull("parent_id")) "" else optString("parent_id")
     if (root.isNotEmpty() && !threadIdPattern.matches(root)) return null

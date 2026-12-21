@@ -96,7 +96,8 @@ internal fun liveEvent(text: String): LiveEvent? {
             val user = row.optJSONObject("data")?.payload("user") ?: return null
             val userId = user.optString("id").takeIf(threadIdPattern::matches) ?: return null
             if (!user.has("props")) return null
-            LiveEvent.Change(null, people = PeopleEvent.Profile(userId, user.userStatus()))
+            val visibility = if (user.optJSONObject("props")?.has("show_last_active") == true) user.showLastActive() else null
+            LiveEvent.Change(null, people = PeopleEvent.Profile(userId, user.userStatus(), visibility))
         }
         "typing", "stop_typing", "status_change" -> {
             val signal = row.optJSONObject("data")?.peopleEvent(event, id) ?: return null

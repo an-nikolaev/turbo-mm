@@ -18,7 +18,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal sealed interface PeopleDialog {
     data class Search(val initial: Person? = null) : PeopleDialog
-    data class Profile(val user: String, val name: String) : PeopleDialog
+    data class Profile(val user: String, val name: String, val loaded: Boolean = false) : PeopleDialog
+    class Mention(val username: String) : PeopleDialog
 }
 
 private const val REST_PRESENCE_MS = 30_000L
@@ -30,6 +31,10 @@ private const val HELLO_GRACE_MS = 10_000L
 
 internal class PresenceSlot {
     var presence by mutableStateOf<Presence?>(null)
+    var lastActivityAt by mutableStateOf<Long?>(null)
+        private set
+    var showLastActive by mutableStateOf(true)
+        private set
     var typingInDirect by mutableStateOf(false)
     var observers = 0
     var revision = 0L
@@ -58,9 +63,15 @@ internal class PresenceSlot {
         return maxOf(retryProfileAt, refreshProfileAt + extension)
     }
 
-    fun setStatus(status: UserStatus?, time: Long) {
+    fun setPresenceSnapshot(value: PeopleEvent.Status?) {
+        presence = value?.presence
+        lastActivityAt = value?.lastActivityAt
+    }
+
+    fun setStatus(status: UserStatus?, time: Long, visibility: Boolean? = null) {
         customRevision++
         custom = status
+        if (visibility != null) showLastActive = visibility
         refreshProfileAt = time + REST_PROFILE_MS
     }
 }
@@ -117,6 +128,28 @@ internal class PeopleReader(
     fun team(channel: ChatChannel) = channel.teamId.takeIf { it.isNotBlank() } ?: workspace
     fun profile(id: String, name: String) {
         if (threadIdPattern.matches(id)) dialog = PeopleDialog.Profile(id, name)
+    }
+
+    fun mention(username: String) {
+        // Handles can be reassigned. Only a fresh exact match may enable a direct message.
+        if (username.isPersonalUsername()) dialog = PeopleDialog.Mention(username)
+    }
+
+    suspend fun resolveMention(target: PeopleDialog.Mention): Boolean {
+        if (dialog !== target) return false
+        val owner = directory.selfId
+        val started = now()
+        val person = request { profileByUsername(target.username) } ?: return false
+        currentCoroutineContext().ensureActive()
+        if (dialog !== target || directory.selfId != owner) return false
+        val slot = slot(person.id)
+        // Preserve a newer socket update while resolving the username to an ID.
+        if (started + REST_PROFILE_MS > slot.refreshProfileAt)
+            slot.setStatus(person.customStatus, now(), person.showLastActive)
+        handles[target.username]?.takeIf { it != person.id }?.let { known.remove(it) }
+        remember(listOf(person.copy(customStatus = slot.custom)))
+        dialog = PeopleDialog.Profile(person.id, person.name, loaded = true)
+        return true
     }
 
     private suspend fun <T> request(fetch: suspend PeopleApi.() -> T): T? = try {
@@ -206,7 +239,7 @@ internal class PeopleReader(
         val slot = slot(id)
         val revision = slot.customRevision
         val profile = request { profile(id) } ?: return null
-        if (slot.customRevision == revision) slot.setStatus(profile.customStatus, now())
+        if (slot.customRevision == revision) slot.setStatus(profile.customStatus, now(), profile.showLastActive)
         return profile.copy(customStatus = slot.custom).also { remember(listOf(it)) }
     }
 
@@ -315,7 +348,7 @@ internal class PeopleReader(
                 for (slot in slots.values) {
                     if (slot.presence == null || slot.observers == 0) continue
                     val remaining = slot.refreshed?.let { it + STALE_PRESENCE_MS - time } ?: 0L
-                    if (remaining <= 0) slot.presence = null
+                    if (remaining <= 0) slot.setPresenceSnapshot(null)
                     else next = minOf(next ?: remaining, remaining)
                 }
                 if (next == null) changed.receive() else withTimeoutOrNull(next) { changed.receive() }
@@ -332,12 +365,12 @@ internal class PeopleReader(
                     val slot = slots[id]?.takeIf { it.revision == version } ?: continue
                     // A WebSocket change received during this request takes priority.
                     if (received != null) {
-                        slot.presence = received[id]
+                        slot.setPresenceSnapshot(received[id])
                         slot.refreshed = now()
                         slot.retryAt = null
                     } else {
                         slot.retryAt = now() + 60_000
-                        if (slot.refreshed?.let { now() - it >= STALE_PRESENCE_MS } != false) slot.presence = null
+                        if (slot.refreshed?.let { now() - it >= STALE_PRESENCE_MS } != false) slot.setPresenceSnapshot(null)
                     }
                 }
                 delay(1_000)
@@ -375,7 +408,7 @@ internal class PeopleReader(
                         slot.bot = profile.bot
                         // Preserve a fresh socket status received before or during the batch.
                         if (slot.customRevision == revision && time >= slot.refreshProfileAt)
-                            slot.setStatus(profile.customStatus, now())
+                            slot.setStatus(profile.customStatus, now(), profile.showLastActive)
                     } else slot.retryProfileAt = now() + 60_000
                 }
                 delay(1_000)
@@ -392,13 +425,15 @@ internal class PeopleReader(
     fun onEvent(event: PeopleEvent) {
         when (event) {
             is PeopleEvent.Profile -> {
-                slots[event.user]?.setStatus(event.custom, now())
-                known[event.user]?.let { known[event.user] = it.copy(customStatus = event.custom) }
+                slots[event.user]?.setStatus(event.custom, now(), event.showLastActive)
+                known[event.user]?.let {
+                    known[event.user] = it.copy(customStatus = event.custom, showLastActive = event.showLastActive ?: it.showLastActive)
+                }
             }
             is PeopleEvent.Status -> {
                 val slot = slots[event.user] ?: return
                 slot.revision++
-                slot.presence = event.presence
+                slot.setPresenceSnapshot(event)
                 slot.retryAt = null
                 slot.refreshed = now()
             }

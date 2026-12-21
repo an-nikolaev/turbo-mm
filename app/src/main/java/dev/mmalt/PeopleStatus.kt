@@ -22,6 +22,60 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+internal fun UiStrings.lastOnlineLabel(at: Long, now: Long, zone: ZoneId): String? {
+    if (at <= 0L || now < at || now - at < 60_000L) return null
+    val minutes = (now - at) / 60_000L
+    val last = Instant.ofEpochMilli(at).atZone(zone)
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    fun relative(n: Long, en: String, one: String, few: String, many: String): String {
+        val unit = when {
+            n % 100 in 11L..14L -> many
+            n % 10 == 1L -> one
+            n % 10 in 2L..4L -> few
+            else -> many
+        }
+        return peopleText("Last online $n $en${if (n == 1L) "" else "s"} ago", "Был в сети $n $unit назад")
+    }
+    if (minutes < 60) return relative(minutes, "minute", "минуту", "минуты", "минут")
+    if (last.toLocalDate() == today) return relative(minutes / 60, "hour", "час", "часа", "часов")
+    if (last.toLocalDate() == today.minusDays(1)) {
+        val time = last.format(DateTimeFormatter.ofPattern("HH:mm", locale))
+        return peopleText("Last online yesterday at $time", "Был в сети вчера в $time")
+    }
+    val date = last.format(DateTimeFormatter.ofPattern(peopleText("MMM d, yyyy 'at' HH:mm", "d MMMM yyyy 'в' HH:mm"), locale))
+    return peopleText("Last online $date", "Был в сети $date")
+}
+
+@Composable
+internal fun ProfileLastOnline(at: Long) {
+    val media = LocalMedia.current ?: return
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val ui = LocalStrings.current
+    var label by remember(media, at, ui) { mutableStateOf<String?>(null) }
+    LaunchedEffect(media, at, ui, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            label = null
+            if (!media.allowsLastActiveTime()) return@repeatOnLifecycle
+            // Update only the visible profile label, using the existing presence sample.
+            while (true) {
+                val now = System.currentTimeMillis()
+                val zone = ZoneId.systemDefault()
+                label = ui.lastOnlineLabel(at, now, zone)
+                if (at <= 0L || at > now) break
+                val elapsed = now - at
+                val day = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+                val midnight = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                val step = if (elapsed < 3_600_000L) 60_000L else 3_600_000L
+                delay(minOf(step - elapsed % step, midnight - now))
+            }
+        }
+    }
+    label?.let {
+        Text(it, Modifier.testTag("profile-last-online"), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 // Recheck on resume because the phone may have been asleep at the expiry instant.
 @Composable
 private fun currentStatus(status: UserStatus?): UserStatus? {

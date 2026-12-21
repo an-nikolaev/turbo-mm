@@ -151,20 +151,27 @@ internal class ChatMedia(
     }
 
     private var postPriority = false
+    private var lastActiveTime = false
 
     suspend fun supportsPriority(): Boolean = withContext(Dispatchers.IO) {
         webhookPolicy()
         postPriority
     }
 
-    // The composer, webhook avatars and image proxy share one short-lived client-config lookup.
+    suspend fun allowsLastActiveTime(): Boolean = withContext(Dispatchers.IO) {
+        webhookPolicy() != null && lastActiveTime
+    }
+
+    // The composer, profiles, webhook avatars and image proxy share a short-lived client-config lookup.
     private suspend fun webhookPolicy(): WebhookPolicy? = iconConfig.withLock {
         val time = System.nanoTime() / 1_000_000
         if (time >= checkPolicyAfter) {
             iconPolicy = try {
                 val data = transfers.withPermit { request("/config/client?format=old", 256 * 1024, "application/json") }
                 data?.decodeToString()?.let {
-                    postPriority = org.json.JSONObject(it).optBoolean("PostPriority", false)
+                    val config = org.json.JSONObject(it)
+                    postPriority = config.optBoolean("PostPriority", false)
+                    lastActiveTime = config.optBoolean("EnableLastActiveTime")
                     WebhookPolicy.parse(it)
                 }
             } catch (_: org.json.JSONException) {

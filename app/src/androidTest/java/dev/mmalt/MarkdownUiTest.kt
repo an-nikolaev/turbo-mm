@@ -14,9 +14,14 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -50,6 +55,69 @@ class MarkdownUiTest {
             assertEquals(listOf(ChatLink.Channel("my-channel"), ChatLink.Post(id)), opened)
             assertEquals(listOf("https://example.org/page"), external)
         }
+    }
+
+    @Test fun mentionsDoNotOverrideBroadcastsLinksOrLiteralText() {
+        val message = "@here @ALL @Channel @Me @alex.s. a@example.org `@code` [@label](https://example.org)"
+        val body = readMarkdown(message).blocks.single() as MarkdownBlock.Body
+        val text = annotatedMarkdown(body.spans, Color.Blue, Color.LightGray, "me", onMention = {})
+        val links = text.getLinkAnnotations(0, text.length)
+        assertEquals(listOf("@Me", "@alex.s", "@label"), links.map { text.text.substring(it.start, it.end) })
+        assertTrue(links.last().item is LinkAnnotation.Url)
+    }
+
+    @Test fun mentionTapInPostAndReplyOpensTheProfileInsteadOfTheThread() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val self = "s".repeat(26)
+        val alex = "a".repeat(26)
+        val directory = Directory(selfId = self)
+        val profile = """{"id":"$alex","username":"alex.s","first_name":"Alex"}"""
+        val paths = mutableListOf<String>()
+        val api = AccountApi("test") { request ->
+            val path = request.url.encodedPath.removePrefix("/api/v4")
+            paths += path
+            when (path) {
+                "/users/username/alex.s" -> if (paths.count { it == path } == 1) throw ChatHttpException(404) else profile
+                "/users/status/ids" -> """[{"user_id":"$alex","status":"online"}]"""
+                "/users/$alex/status" -> """{"user_id":"$alex","status":"online"}"""
+                else -> error("Unexpected test request $path")
+            }
+        }
+        val people = PeopleReader(scope, api, TypingSender(), {}, Dispatchers.Main.immediate)
+        val post = ChatPost("p".repeat(26), "c".repeat(26), self, "**@Alex.S**", 100)
+        val reply = post.copy(id = "r".repeat(26), rootId = post.id, reply = true, text = "@ALEX.S")
+        readMarkdown(post.text)
+        readMarkdown(reply.text)
+        var threadOpens = 0
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalPeople provides people, LocalStrings provides UiStrings.English) {
+                    PeopleHost(directory, null) { error("Unexpected conversation") }
+                    MaterialTheme {
+                        Column(Modifier.padding(40.dp)) {
+                            PostRowContent(post, "Author", "10:00", grouped = true, showStatus = false,
+                                onThread = { threadOpens++ })
+                            PostRowContent(reply, "Author", "10:01", grouped = true, showStatus = false)
+                        }
+                    }
+                }
+            }
+            compose.runOnIdle { assertTrue(paths.none { it.startsWith("/users/username/") }) }
+            compose.onNodeWithText("@Alex.S").performTouchInput { click() }
+            compose.onNodeWithText("Profile unavailable").assertIsDisplayed()
+            compose.onNodeWithTag("start-conversation").assertDoesNotExist()
+            compose.onNodeWithText(UiStrings.English.retry).performClick()
+            compose.onNodeWithText("Alex").assertIsDisplayed()
+            compose.runOnIdle { assertFalse("/users/$alex" in paths) }
+            compose.onNodeWithText(UiStrings.English.close).performClick()
+            compose.onNodeWithText("@ALEX.S").performTouchInput { click() }
+            compose.onNodeWithText("Alex").assertIsDisplayed()
+            compose.runOnIdle {
+                assertEquals(0, threadOpens)
+                assertEquals(3, paths.count { it == "/users/username/alex.s" })
+                assertFalse("/users/$alex" in paths)
+            }
+        } finally { scope.cancel() }
     }
 
     @Test fun rendersCachedStylesEmojiCodeAndTableInNightTheme() {

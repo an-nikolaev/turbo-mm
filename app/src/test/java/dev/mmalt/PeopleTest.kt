@@ -38,6 +38,87 @@ class PeopleTest {
         response(it)
     }
 
+    @Test fun openingAMentionResolvesAnExactActiveUsernameOnly() = runTest {
+        var response = user.toString()
+        val reader = PeopleReader(backgroundScope, account { response }, TypingSender(), {},
+            StandardTestDispatcher(testScheduler))
+        reader.update(directory, team)
+        for (invalid in listOf("", "here", "all", "channel", "../users", "alex?x")) reader.mention(invalid)
+        assertNull(reader.dialog)
+        assertTrue(requests.isEmpty())
+
+        reader.mention("alex")
+        val lookup = reader.dialog as PeopleDialog.Mention
+        response = user.put("username", "alexander").toString()
+        assertFalse(reader.resolveMention(lookup))
+        response = user.put("username", "alex").put("delete_at", 1).toString()
+        assertFalse(reader.resolveMention(lookup))
+        assertNull(reader.cached(alex))
+        response = user.put("delete_at", 0).toString()
+        assertTrue(reader.resolveMention(lookup))
+        assertEquals(PeopleDialog.Profile(alex, "Александр", loaded = true), reader.dialog)
+        assertEquals(3, requests.size)
+        assertTrue(requests.all { it.method == "GET" && it.url.encodedPath == "/api/v4/users/username/alex" })
+    }
+
+    @Test fun reassignedMentionNeverEnablesChatWithTheCachedOwner() = runTest {
+        var response = user.toString()
+        val reader = PeopleReader(backgroundScope, account { response }, TypingSender(), {},
+            StandardTestDispatcher(testScheduler))
+        reader.update(directory, team)
+        reader.mention("alex")
+        assertTrue(reader.resolveMention(reader.dialog as PeopleDialog.Mention))
+        assertEquals(alex, reader.usernames()["alex"])
+        reader.dialog = null
+        reader.mention("alex")
+        val next = reader.dialog as PeopleDialog.Mention
+        response = user.put("username", "bob").toString()
+        assertFalse(reader.resolveMention(next))
+        assertSame(next, reader.dialog)
+        response = user.put("id", bob).put("username", "alex").put("first_name", "New owner").toString()
+        assertTrue(reader.resolveMention(next))
+        assertEquals(PeopleDialog.Profile(bob, "New owner", loaded = true), reader.dialog)
+        assertEquals(bob, reader.usernames()["alex"])
+        assertNull(reader.cached(alex))
+        assertEquals(3, requests.size)
+        assertTrue(requests.all { it.url.encodedPath == "/api/v4/users/username/alex" })
+    }
+
+    @Test fun dismissedMentionCannotOpenOverANewDialogOrReplaceANewerStatus() = runTest {
+        var gate = CompletableDeferred<Unit>()
+        var time = 100L
+        val reader = PeopleReader(backgroundScope, account { gate.await(); user.toString() }, TypingSender(), {},
+            StandardTestDispatcher(testScheduler)) { time }
+        reader.update(directory, team)
+        reader.mention("alex")
+        val first = reader.dialog as PeopleDialog.Mention
+        launch { assertFalse(reader.resolveMention(first)) }
+        runCurrent()
+        reader.dialog = null
+        reader.mention("alex")
+        val next = reader.dialog as PeopleDialog.Mention
+        gate.complete(Unit)
+        runCurrent()
+        assertSame(next, reader.dialog)
+        assertNull(reader.cached(alex))
+        val status = UserStatus("wave", "New", null)
+        reader.slot(alex)
+        gate = CompletableDeferred()
+        launch { assertTrue(reader.resolveMention(next)) }
+        runCurrent()
+        time++
+        reader.onEvent(PeopleEvent.Profile(alex, status))
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(PeopleDialog.Profile(alex, "Александр", loaded = true), reader.dialog)
+        assertEquals(status, reader.cached(alex)?.customStatus)
+        // A profile fetched a minute later can reflect a change missed while disconnected.
+        time += 60_000
+        reader.mention("alex")
+        assertTrue(reader.resolveMention(reader.dialog as PeopleDialog.Mention))
+        assertNull(reader.cached(alex)?.customStatus)
+    }
+
     @Test fun profileEditKeepsManagedFieldsAndRechecksConcurrentChanges() = runTest {
         val profile = JSONObject().put("id", me).put("username", "user").put("auth_service", "saml")
             .put("nickname", "Before").put("position", "Managed")
@@ -391,6 +472,67 @@ class PeopleTest {
         assertEquals(1, requests.size)
     }
 
+    @Test fun lastOnlineUsesElapsedTimeRussianCasesAndLocalCalendarDates() {
+        val zone = java.time.ZoneId.of("Europe/Moscow")
+        val now = Instant.parse("2026-01-01T09:00:00Z").toEpochMilli()
+        fun ago(minutes: Int, ui: UiStrings = UiStrings.Russian) =
+            ui.lastOnlineLabel(now - minutes * 60_000L, now, zone)
+        assertNull(ago(-5))
+        assertNull(ago(0))
+        assertNull(UiStrings.English.lastOnlineLabel(0, now, zone))
+        for ((minutes, suffix) in mapOf(1 to "1 минуту", 2 to "2 минуты", 5 to "5 минут", 11 to "11 минут",
+            14 to "14 минут", 21 to "21 минуту", 24 to "24 минуты", 60 to "1 час", 120 to "2 часа", 300 to "5 часов"))
+            assertEquals("Был в сети $suffix назад", ago(minutes))
+        assertEquals("Last online 1 minute ago", ago(1, UiStrings.English))
+        assertEquals("Last online 2 hours ago", ago(120, UiStrings.English))
+        assertEquals("Был в сети вчера в 18:30", ago(1050))
+        assertEquals("Last online yesterday at 18:30", ago(1050, UiStrings.English))
+        assertEquals("Был в сети 30 декабря 2025 в 12:00", ago(2880))
+        val berlin = java.time.ZoneId.of("Europe/Berlin")
+        val early = Instant.parse("2026-10-25T00:30:00Z")
+        assertEquals("Last online 1 hour ago",
+            UiStrings.English.lastOnlineLabel(early.toEpochMilli(), early.plusSeconds(3600).toEpochMilli(), berlin))
+    }
+
+    @Test fun presenceHonoursProfilePrivacyAndNewerEventsWithoutAnExtraPoll() = runTest {
+        val at = 1_800_000_000_000L
+        val reader = PeopleReader(backgroundScope, account { req ->
+            if (req.method == "GET") user.toString() else """[
+                {"user_id":"$alex","status":"away","last_activity_at":$at},
+                {"user_id":"$bob","status":"offline","manual":true,"last_activity_at":$at}
+            ]"""
+        }, TypingSender(), {}, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        val slot = reader.slot(alex)
+        reader.observe(alex, slot)
+        reader.observe(bob, reader.slot(bob))
+        backgroundScope.launch { reader.refreshWhileVisible() }
+        advanceTimeBy(500)
+        assertEquals(1, requests.size)
+        assertEquals(at, slot.lastActivityAt)
+        assertNull(reader.slot(bob).lastActivityAt)
+        assertEquals(Presence.Offline, reader.slot(bob).presence)
+        assertTrue(reader.load(alex)!!.showLastActive)
+        for (hidden in listOf(false, "false", "invalid")) {
+            user.put("props", JSONObject().put("show_last_active", hidden))
+            assertFalse(reader.load(alex)!!.showLastActive)
+            assertFalse(slot.showLastActive)
+        }
+        user.put("props", JSONObject().put("show_last_active", "true"))
+        assertTrue(reader.load(alex)!!.showLastActive)
+        val event = liveEvent("""{"event":"user_updated","data":{"user":{"id":"$alex","props":{"show_last_active":"false"}}}}""")
+        reader.onEvent((event as LiveEvent.Change).people!!)
+        assertFalse(slot.showLastActive)
+        assertFalse(reader.cached(alex)!!.showLastActive)
+        user.put("is_bot", true)
+        assertFalse(reader.load(alex)!!.showLastActive)
+        reader.onEvent(PeopleEvent.Status(alex, Presence.Online))
+        assertNull(slot.lastActivityAt)
+        for (invalid in listOf(0, -1, "NaN", JSONObject.NULL)) {
+            val data = JSONObject().put("user_id", alex).put("status", "away").put("last_activity_at", invalid)
+            assertNull(data.presenceEvent()!!.lastActivityAt)
+        }
+    }
+
     @Test fun visibleUsersAreBatchedAndWebSocketUpdateBeatsSlowStatusResponse() = runTest {
         val response = CompletableDeferred<String>()
         val reader = PeopleReader(backgroundScope, account { request ->
@@ -411,9 +553,10 @@ class PeopleTest {
         assertEquals(1, requests.size)
         val event = liveEvent("""{"event":"status_change","data":{"user_id":"$alex","status":"online"}}""") as LiveEvent.Change
         reader.onEvent(event.people!!)
-        response.complete("""[{"user_id":"$alex","status":"offline"},{"user_id":"$bob","status":"dnd"}]""")
+        response.complete("""[{"user_id":"$alex","status":"offline","last_activity_at":1800000000000},{"user_id":"$bob","status":"dnd"}]""")
         runCurrent()
         assertEquals(Presence.Online, a.presence)
+        assertNull(a.lastActivityAt)
         assertEquals(Presence.DoNotDisturb, b.presence)
         reader.release(a)
         reader.release(a)

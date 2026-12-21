@@ -169,7 +169,7 @@ private fun ColumnScope.ProfileContent(people: PeopleReader, profile: PeopleDial
     var failed by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(true) }
     LaunchedEffect(id) {
-        val data = people.load(id)
+        val data = if (profile.loaded) people.cached(id) ?: people.load(id) else people.load(id)
         if (data != null) person = data else failed = true
         busy = false
     }
@@ -183,6 +183,8 @@ private fun ColumnScope.ProfileContent(people: PeopleReader, profile: PeopleDial
         if (own && name != ui.you) Text(name)
         val slot = remember(id) { people.slot(id) }
         slot.presence?.let { Text(it.title(ui), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (!own && !busy && !failed && row?.showLastActive == true && !row.bot && !slot.bot && slot.showLastActive)
+            slot.lastActivityAt?.let { ProfileLastOnline(it) }
         ProfileStatus(slot.custom)
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (row != null) SelectionContainer {

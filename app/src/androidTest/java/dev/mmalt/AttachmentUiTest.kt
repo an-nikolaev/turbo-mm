@@ -263,7 +263,10 @@ class AttachmentUiTest {
             compose.waitUntil(5000) { !draft.value.loading }
             compose.runOnIdle { composer.edit(target, "not part of the edit"); editor.open(post, user) }
             compose.waitUntil(5000) { editor.state.value?.original != null }
-            compose.onNodeWithTag("attach").assertIsEnabled()
+            for (tag in listOf("attach", "format-toggle")) {
+                compose.onNode(hasTestTag(tag) and hasAnyAncestor(hasTestTag("edit-actions")))
+                    .assertIsDisplayed().assertIsEnabled()
+            }
             compose.onNodeWithTag("edit-save").assertIsNotEnabled()
             compose.onNodeWithTag("detach-${old.id}").performClick()
             reader.view(file, {}) { _, temp ->

@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
@@ -144,6 +145,33 @@ class MessageFoldsTest {
         compose.mainClock.advanceTimeBy(650)
         compose.waitUntil(3000) { reads.isNotEmpty() }
         compose.runOnIdle { assertTrue(reads.all { it == root.id }) }
+    }
+
+    @Test fun shorteningAnExpandedThreadRootReleasesTheAnchor() {
+        readMarkdown(text)
+        val view = mutableStateOf(ThreadState(true, room.id, long.id, long, fetchedAt = 101))
+        compose.setContent {
+            MaterialTheme {
+                ThreadScreen(view.value, directory, {}, {}, { _, _ -> }, { _, _ -> }, {})
+            }
+        }
+        val y = top()
+        compose.onNodeWithTag("fold-long").performClick()
+        assertEquals(y, top(), 1f)
+        val changed = text.replace("13", "14")
+        readMarkdown(changed)
+        compose.runOnIdle { view.value = view.value.copy(root = long.copy(text = changed)) }
+        assertEquals(y, top(), 1f)
+        val replies = List(4) { long.copy(id = "answer$it", text = "Ответ $it", reply = true, rootId = long.id) }
+        compose.runOnIdle {
+            view.value = view.value.copy(root = long.copy(text = "Короткий вопрос", edited = true), replies = replies)
+        }
+        compose.onNodeWithText("Ответ 3").assertIsDisplayed()
+        compose.onNodeWithText("Короткий вопрос", substring = true).assertIsDisplayed()
+        // The fold control is composed for measurement, but only placed for overflowing content.
+        compose.onNodeWithTag("fold-long").assertIsNotDisplayed()
+        compose.onNodeWithTag("thread-latest").assertDoesNotExist()
+        assertTrue(compose.onNodeWithTag("thread-detail").fetchSemanticsNode().boundsInRoot.top < top())
     }
 
     @Test fun threadReadsTheVisiblePrefixBeforeAFold() = checkSplitThread("a", 2)

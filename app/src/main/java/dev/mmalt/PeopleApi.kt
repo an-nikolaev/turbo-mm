@@ -9,6 +9,11 @@ import java.time.Instant
 import java.time.format.DateTimeParseException
 
 internal const val MAX_PEERS = 7
+internal const val MENTION_USERNAME = "[a-z0-9][a-z0-9._-]{0,63}"
+private val usernamePattern = Regex(MENTION_USERNAME)
+
+internal fun String.isPersonalUsername() =
+    this != "channel" && this != "here" && this != "all" && usernamePattern.matches(this)
 
 internal data class Person(
     val id: String,
@@ -20,6 +25,7 @@ internal data class Person(
     val bot: Boolean = false,
     val customStatus: UserStatus? = null,
     val agent: Boolean = false,
+    val showLastActive: Boolean = !bot,
 ) {
     fun matches(query: String): Boolean = name.contains(query, true) ||
         username.contains(query, true) || nickname.contains(query, true)
@@ -39,6 +45,13 @@ internal enum class Presence(val wire: String) {
 }
 
 private fun JSONObject.label(key: String) = (opt(key) as? String).orEmpty().trim()
+
+// An absent preference uses the server default. An explicit opt-out must win.
+internal fun JSONObject.showLastActive(): Boolean {
+    if (optBoolean("is_bot")) return false
+    val props = optJSONObject("props") ?: return isNull("props")
+    return !props.has("show_last_active") || props.optBoolean("show_last_active")
+}
 
 internal data class UserStatus(val emoji: String, val text: String, val until: Instant?) {
     fun active(at: Instant) = until == null || at < until
@@ -71,7 +84,8 @@ private fun JSONObject.person(): Person? {
     val username = label("username")
     if (username.isBlank() || username.any { it.isWhitespace() || it.isISOControl() }) return null
     val name = "${label("first_name")} ${label("last_name")}".trim().ifBlank { "@$username" }
-    return Person(id, name, username, label("nickname"), label("position"), label("email"), optBoolean("is_bot"), userStatus())
+    return Person(id, name, username, label("nickname"), label("position"), label("email"), optBoolean("is_bot"),
+        userStatus(), showLastActive = showLastActive())
 }
 
 private fun JSONArray.people() = (0 until length()).mapNotNull { optJSONObject(it)?.person() }
@@ -106,6 +120,13 @@ internal class PeopleApi(private val api: AccountApi) {
         require(threadIdPattern.matches(id))
         return JSONObject(api.get("/users/$id")).person()?.takeIf { it.id == id }
             ?: throw IOException("Profile unavailable")
+    }
+
+    suspend fun profileByUsername(username: String): Person {
+        require(username.isPersonalUsername())
+        return JSONObject(api.get("/users/username/$username")).person()?.takeIf {
+            it.username.equals(username, ignoreCase = true)
+        } ?: throw IOException("Profile unavailable")
     }
 
     suspend fun profileSettings(id: String): ProfileSettings {
@@ -163,14 +184,14 @@ internal class PeopleApi(private val api: AccountApi) {
         if (JSONObject(response).label("status") != "OK") throw IOException("Custom status not confirmed")
     }
 
-    suspend fun statuses(ids: Set<String>): Map<String, Presence> {
+    suspend fun statuses(ids: Set<String>): Map<String, PeopleEvent.Status> {
         require(ids.size in 1..200 && ids.all(threadIdPattern::matches))
         val data = JSONArray(api.post("/users/status/ids", JSONArray(ids).toString()))
         return buildMap {
             for (index in 0 until data.length()) {
                 val row = data.optJSONObject(index) ?: continue
-                val id = row.label("user_id")
-                if (id in ids) Presence.parse(row.label("status"))?.let { put(id, it) }
+                val status = row.presenceEvent() ?: continue
+                if (status.user in ids) put(status.user, status)
             }
         }
     }

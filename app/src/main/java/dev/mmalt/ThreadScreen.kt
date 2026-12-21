@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -103,9 +104,18 @@ internal fun ThreadScreen(
         } else if (state.root == null && state.replies.isEmpty()) {
             EmptyChat(sync, state.fetchedAt, ui.threadUnavailable, onRefresh)
         } else key(state.rootId, state.focusReply) {
-            val headers = 1 + (if (state.root != null) 1 else 0) + (if (state.hasMore) 1 else 0)
+            val replyCount = maxOf(state.root?.replyCount ?: 0, state.replies.size)
+            val headers = (if (replyCount > 0) 1 else 0) + (if (state.root != null) 1 else 0) + (if (state.hasMore) 1 else 0)
             val (list, restored) = rememberLinkList(LocalPostLinkHistory.current?.thread, state.replies, headers)
             val folds = remember(list) { MessageFolds(list) }
+            SideEffect { folds.retainThreadAnchor(state.root, state.replies) }
+            val density = LocalDensity.current
+            val padding = remember(folds, density) {
+                // Apply the fold anchor during the same measure pass as the expanding text.
+                object : PaddingValues by PaddingValues(horizontal = 16.dp, vertical = 8.dp) {
+                    override fun calculateTopPadding() = with(density) { 8.dp + folds.extraTopPx.toDp() }
+                }
+            }
             val scope = rememberCoroutineScope()
             val jump by remember { derivedStateOf { list.canScrollForward } }
             val pending = if (state.channelId != null) pendingMessages(MessageTarget(state.channelId, state.rootId))
@@ -139,7 +149,7 @@ internal fun ThreadScreen(
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 LazyColumn(
                     Modifier.fillMaxSize().testTag("thread-detail"),
-                    state = list, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    state = list, contentPadding = padding, verticalArrangement = Arrangement.Bottom,
                 ) {
                     state.root?.let { root ->
                         item(key = root.id) {
@@ -149,11 +159,10 @@ internal fun ThreadScreen(
                             ) { Text(ui.goToMessage) }
                         }
                     }
-                    item(key = "divider") {
-                        val count = maxOf(state.root?.replyCount ?: 0, state.replies.size)
+                    if (replyCount > 0) item(key = "divider") {
                         HorizontalDivider(color = colors.onBackground.copy(alpha = .12f))
-                        if (count > 0 || state.fetchedAt != 0L) Text(
-                            if (count > 0) "${ui.replies} · $count" else ui.noReplies,
+                        Text(
+                            "${ui.replies} · $replyCount",
                             Modifier.padding(vertical = 10.dp),
                             style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant,
                         )

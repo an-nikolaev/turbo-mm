@@ -7,9 +7,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.CompletableDeferred
@@ -35,6 +37,54 @@ class ReplyKeyboardTest {
     @Test fun multilineDraftKeepsLastReplyAboveComposer() = resizeDraft(inThread = true)
 
     @Test fun multilineDraftKeepsLinkedLastReplyAboveComposer() = resizeDraft(inThread = true, linkToLast = true)
+
+    @Test fun shortThreadGrowsAsOneBlockAboveInputFromTheFirstReply() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val composer = MessageComposer(scope, cache, MessageSender { _, _, _ -> error("Unexpected send") }, {})
+        val room = ChatChannel("room", ChannelKind.Public, "Chat", 1)
+        val root = ChatPost("root", room.id, "peer", "Question", 1)
+        val target = MessageTarget(room.id, root.id)
+        val thread = mutableStateOf(ThreadState(true, room.id, root.id, root, fetchedAt = 100))
+        fun bounds(tag: String) = compose.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        fun answer(index: Int) = ChatPost("a$index", room.id, "peer", "Answer $index", index + 1L,
+            reply = true, rootId = root.id)
+        try {
+            compose.setContent {
+                MaterialTheme {
+                    CompositionLocalProvider(LocalComposer provides composer, LocalStrings provides UiStrings.English) {
+                        Box(Modifier.safeDrawingPadding()) {
+                            ThreadScreen(thread.value, Directory(listOf(room), "me"), {}, {}, { _, _ -> }, { _, _ -> }, {})
+                        }
+                    }
+                }
+            }
+            val draft = compose.runOnIdle { composer.open(target) }
+            compose.waitUntil(5000) { !draft.value.loading }
+            compose.onNodeWithText("No replies yet").assertDoesNotExist()
+            val initial = bounds("thread-original")
+            // Use the centre of the 48 dp touch target. The visible button is shorter.
+            assertEquals(with(compose.density) { (8.dp + 24.dp).toPx() },
+                bounds("thread-detail").bottom - initial.center.y, 2f)
+            compose.runOnIdle { thread.value = thread.value.copy(replies = listOf(answer(1))) }
+            val first = bounds("message-body-a1")
+            assertTrue(bounds("thread-original").top < initial.top)
+            assertTrue(bounds("thread-original").bottom < first.top)
+            compose.runOnIdle { thread.value = thread.value.copy(replies = listOf(answer(1), answer(2))) }
+            val second = bounds("message-body-a2")
+            assertEquals(first.bottom, second.bottom, 2f)
+            // Both message rows include their own vertical padding.
+            assertEquals(second.top, bounds("message-body-a1").bottom, 1f)
+            val before = bounds("message-input").top
+            compose.runOnIdle { composer.edit(target, "First\nSecond\nThird") }
+            compose.onNodeWithTag("message-input").assertTextContains("First\nSecond\nThird")
+            val delta = before - bounds("message-input").top
+            assertTrue(delta > 0)
+            assertEquals(delta, second.bottom - bounds("message-body-a2").bottom, 3f)
+            compose.onNodeWithTag("thread-latest").assertDoesNotExist()
+        } finally {
+            scope.cancel()
+        }
+    }
 
     private fun resizeDraft(inThread: Boolean, linkToLast: Boolean = false) {
         val scope = CoroutineScope(Dispatchers.Main.immediate)

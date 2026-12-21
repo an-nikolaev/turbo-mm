@@ -1,15 +1,33 @@
 package dev.mmalt
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -272,69 +290,112 @@ internal fun EditPostDialog(editor: PostEditor, directory: Directory) {
     val saving = edit.busy && !loading
     val reader = editor.attachments
     val items = reader?.pending?.collectAsStateWithLifecycle()?.value.orEmpty().filter { it.editId == edit.post.id }
-    AlertDialog(
-        onDismissRequest = { if (!saving) editor.close() },
-        title = {
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Text(LocalStrings.current.editMessage, Modifier.weight(1f))
-                if (reader != null && !loading) key(edit.post.id) {
-                    UploadPicker(edit.canAttach, MAX_ATTACHMENTS - edit.files.size - items.size) {
-                        reader.addToEdit(edit.post.id, it, editor)
+    val ui = LocalStrings.current
+    Dialog(onDismissRequest = { if (!saving) editor.close() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        // This edge-to-edge window owns its status bar independently of the conversation.
+        val view = LocalView.current
+        val background = MaterialTheme.colorScheme.background
+        LaunchedEffect(view, background) {
+            val window = (view.parent as? DialogWindowProvider)?.window ?: return@LaunchedEffect
+            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = background.luminance() > .5f
+        }
+        Surface(Modifier.fillMaxSize().testTag("edit-screen"), color = background) {
+            Column(Modifier.safeDrawingPadding()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (saving) Spacer(Modifier.size(48.dp))
+                    else Tool(Glyph.Back, ui.cancel, "edit-cancel", editor::close)
+                    Text(ui.editMessage, Modifier.weight(1f).semantics { heading() },
+                        style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = editor::confirm, modifier = Modifier.testTag("edit-save"),
+                        enabled = edit.canSave && items.isEmpty()) {
+                        Text(if (loading && !edit.busy) ui.retry else ui.save)
                     }
                 }
+                if (edit.busy) LinearProgressIndicator(Modifier.fillMaxWidth()) else HorizontalDivider()
+                if (loading) EditFeedback(edit)
+                else key(edit.post.id) { EditPostBody(editor, edit, items) }
             }
-        },
-        text = {
-            Column {
-                if (edit.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (!loading) {
-                    if (reader != null) UploadStrip(reader, edit.files, items, saving || edit.conflict, editor::detach,
-                        onReorder = { editor.reorderFiles(edit.post.id, it) }) { reader.uploadEdit(it, editor) }
-                    var focused by remember { mutableStateOf(false) }
-                    var field by remember(edit.post.id) {
-                        mutableStateOf(TextFieldValue(edit.text, TextRange(edit.text.length)))
-                    }
-                    fun change(value: TextFieldValue) {
-                        field = value
-                        if (value.text != edit.text) editor.change(value.text)
-                    }
-                    var formatting by remember(edit.post.id) { mutableStateOf(false) }
-                    // Let long messages scroll inside the field, keeping the tools visible above the IME.
-                    OutlinedTextField(
-                        value = field, onValueChange = ::change, readOnly = saving || edit.conflict,
-                        keyboardOptions = messageKeyboardOptions,
-                        trailingIcon = { FormatToggle(formatting, !saving && !edit.conflict) { formatting = it } },
-                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
-                            .testTag("edit-text").onFocusChanged { focused = it.isFocused },
-                        minLines = 2, maxLines = 7,
-                    )
-                    if (formatting && !saving && !edit.conflict) FormattingBar(field, ::change)
-                    if (focused && !saving && !edit.conflict) {
-                        EmojiSuggestions(field, ::change)
-                        PeopleSuggestions(edit.post.channelId, field, ::change)
-                    }
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.EditPostBody(editor: PostEditor, edit: EditState, items: List<PendingUpload>) {
+    val reader = editor.attachments
+    val readOnly = edit.busy || edit.conflict
+    val ui = LocalStrings.current
+    val colors = MaterialTheme.colorScheme
+    val requestFocus = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    var formatting by remember { mutableStateOf(false) }
+    var field by remember { mutableStateOf(TextFieldValue(edit.text, TextRange(edit.text.length))) }
+    fun change(value: TextFieldValue) {
+        if (value.text != field.text) editor.change(value.text)
+        field = value
+    }
+
+    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        // Keep a line of text above the tools even with attachments and a tall landscape keyboard.
+        val panelHeight = (maxHeight - 48.dp).coerceAtLeast(0.dp)
+        Column(Modifier.fillMaxSize()) {
+            MessageScale {
+                BasicTextField(
+                    value = field, onValueChange = ::change, readOnly = readOnly,
+                    keyboardOptions = messageKeyboardOptions,
+                    cursorBrush = SolidColor(colors.primary),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onBackground),
+                    modifier = Modifier.fillMaxWidth().weight(1f).testTag("edit-text")
+                        .focusRequester(requestFocus).onFocusChanged { focused = it.isFocused }
+                        .semantics { contentDescription = ui.editMessage }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    decorationBox = { inner ->
+                        Box {
+                            if (field.text.isEmpty()) Text(ui.message, color = colors.onSurfaceVariant)
+                            inner()
+                        }
+                    },
+                )
+                LaunchedEffect(Unit) { if (!readOnly) requestFocus.requestFocus() }
+            }
+            Column(Modifier.fillMaxWidth().heightIn(max = panelHeight)
+                .verticalScroll(rememberScrollState(), reverseScrolling = true).padding(horizontal = 8.dp)) {
+                if (reader != null) UploadStrip(reader, edit.files, items, readOnly, editor::detach,
+                    onReorder = { editor.reorderFiles(edit.post.id, it) }) { reader.uploadEdit(it, editor) }
+                if (focused && !readOnly) {
+                    EmojiSuggestions(field, ::change)
+                    PeopleSuggestions(edit.post.channelId, field, ::change)
                 }
-                if (edit.orderRejected) Text(LocalStrings.current.mediaLabel(
-                    "Attachments saved. The server returned a different order.",
-                    "Вложения сохранены. Сервер вернул их в другом порядке."), color = MaterialTheme.colorScheme.error)
-                else if (edit.filesRejected) Text(LocalStrings.current.mediaLabel(
-                    "Text saved. The server did not confirm the attachment changes.",
-                    "Текст сохранён. Сервер не подтвердил изменение вложений."), color = MaterialTheme.colorScheme.error)
-                else if (edit.conflict) Text(LocalStrings.current.mediaLabel(
-                    "This message changed. Reopen it to edit the latest version.",
-                    "Сообщение изменилось. Откройте редактор заново."), color = MaterialTheme.colorScheme.error)
-                else edit.error?.let { Text(it.text(LocalStrings.current), color = MaterialTheme.colorScheme.error) }
-                if (!loading && edit.originalIds == null) Text(LocalStrings.current.mediaLabel(
-                    "The file list is incomplete. Only text can be edited.",
-                    "Список вложений неполный. Можно изменить только текст."), style = MaterialTheme.typography.bodySmall)
+                EditFeedback(edit)
             }
-        },
-        confirmButton = {
-            TextButton(onClick = editor::confirm, modifier = Modifier.testTag("edit-save"),
-                enabled = edit.canSave && items.isEmpty()) {
-                Text(if (loading) LocalStrings.current.retry else LocalStrings.current.save)
-            }
-        },
-        dismissButton = { TextButton(onClick = editor::close, enabled = !saving) { Text(LocalStrings.current.cancel) } },
-    )
+        }
+    }
+    HorizontalDivider()
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).testTag("edit-actions"),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (reader != null) UploadPicker(edit.canAttach, MAX_ATTACHMENTS - edit.files.size - items.size) {
+            reader.addToEdit(edit.post.id, it, editor)
+        }
+        FormatToggle(formatting, !readOnly) { formatting = it }
+        if (formatting && !readOnly) FormattingBar(field, ::change)
+    }
+}
+
+@Composable
+private fun EditFeedback(edit: EditState) {
+    val ui = LocalStrings.current
+    val error = when {
+        edit.orderRejected -> ui.mediaLabel("Attachments saved. The server returned a different order.",
+            "Вложения сохранены. Сервер вернул их в другом порядке.")
+        edit.filesRejected -> ui.mediaLabel("Text saved. The server did not confirm the attachment changes.",
+            "Текст сохранён. Сервер не подтвердил изменение вложений.")
+        edit.conflict -> ui.mediaLabel("This message changed. Reopen it to edit the latest version.",
+            "Сообщение изменилось. Откройте редактор заново.")
+        else -> edit.error?.text(ui)
+    }
+    val message = Modifier.padding(8.dp).semantics { liveRegion = LiveRegionMode.Polite }
+    if (error != null) Text(error, message, color = MaterialTheme.colorScheme.error)
+    if (edit.original != null && edit.originalIds == null) Text(ui.mediaLabel(
+        "The file list is incomplete. Only text can be edited.",
+        "Список вложений неполный. Можно изменить только текст."), message, style = MaterialTheme.typography.bodySmall)
 }
