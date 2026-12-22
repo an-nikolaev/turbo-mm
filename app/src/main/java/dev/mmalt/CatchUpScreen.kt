@@ -189,7 +189,7 @@ internal fun CatchUpCard(
                                 val body = if (post.files.isEmpty()) post else post.copy(otherFiles = 0)
                                 MessageContents(body)
                                 if (post.imageIds.isNotEmpty()) {
-                                    if (LocalMedia.current != null) PostImages(post.imageIds) else Text(ui.image)
+                                    if (LocalMedia.current != null) PostImages(post) else Text(ui.image)
                                 } else if (post.files.isEmpty() && !body.hasBotCards && body.messageText(ui).isBlank()) {
                                     Text(ui.attachment)
                                 }

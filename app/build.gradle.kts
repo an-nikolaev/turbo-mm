@@ -12,8 +12,8 @@ android {
         applicationId = "dev.mmalt"
         minSdk = 26
         targetSdk = 36
-        versionCode = 45
-        versionName = "0.48.0"
+        versionCode = 48
+        versionName = "0.49.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

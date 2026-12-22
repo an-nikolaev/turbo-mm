@@ -54,13 +54,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 
 internal val LocalMedia = staticCompositionLocalOf<ChatMedia?> { null }
-internal val LocalGallery = compositionLocalOf<() -> List<String>> { { emptyList() } }
+internal val LocalGallery = compositionLocalOf<() -> List<ChatPost>> { { emptyList() } }
+internal val LocalSentAlbums = compositionLocalOf<State<Map<String, SentAlbum>>?> { null }
 
 @Composable
-internal fun PersonAvatar(userId: String, name: String, size: Dp = 38.dp) {
+internal fun PersonAvatar(userId: String, name: String, size: Dp = 38.dp, clickable: Boolean = true) {
     val people = LocalPeople.current
     if (people != null && threadIdPattern.matches(userId)) {
-        PresenceAvatar(people, userId, name, size)
+        PresenceAvatar(people, userId, name, size, clickable = clickable)
     } else AvatarPhoto(userId, name, size)
 }
 
@@ -113,21 +114,32 @@ internal fun ThreadFaces(post: ChatPost) {
 }
 
 @Composable
-internal fun PostImages(ids: List<String>) {
+internal fun PostImages(post: ChatPost) = PostImages(post.imageIds, post)
+
+@Composable
+internal fun PostImages(ids: List<String>) = PostImages(ids, null)
+
+@Composable
+private fun PostImages(source: List<String>, post: ChatPost?) {
     val media = LocalMedia.current ?: return
-    if (ids.isEmpty()) return
+    if (source.isEmpty()) return
+    val albums = LocalSentAlbums.current
+    val ids = if (source.size > 1 && post != null) post.orderedImages(albums?.value.orEmpty()) else source
     val gallery = LocalGallery.current
-    // Keep the viewer alive if its tile is recycled while paging through originals.
-    var opened by remember(media, ids) { mutableStateOf<OpenedImage?>(null) }
+    // A socket post can precede its send receipt. Reordering must not dismiss the viewer.
+    var opened by remember(media, post?.id ?: source) { mutableStateOf<OpenedImage?>(null) }
     fun open(id: String, preview: Bitmap?) {
-        opened = OpenedImage(id, gallery().takeIf { id in it }?.distinct() ?: ids, preview)
+        val posts = gallery().filter { it.imageIds.isNotEmpty() }
+        val postIds = if (posts.any { id in it.imageIds }) posts.map { it.id } else emptyList()
+        opened = OpenedImage(id, postIds, preview)
     }
     val frame = Modifier.padding(top = 6.dp)
     if (ids.size == 1) {
         val id = ids.first()
         PhotoTile(id, frame, crop = false) { open(id, it) }
     } else {
-        val strip = rememberLazyListState()
+        // A keyed LazyRow would otherwise follow the old first photo to its new index.
+        val strip = key(ids) { rememberLazyListState() }
         Box(frame.fillMaxWidth().height(152.dp)) {
             LazyRow(Modifier.matchParentSize().testTag("photo-strip"), state = strip,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -138,7 +150,19 @@ internal fun PostImages(ids: List<String>) {
             PhotoStripHints(strip, ids.size)
         }
     }
-    opened?.let { MediaViewer(media, it.pages, it.id, it.preview) { opened = null } }
+    opened?.let { image ->
+        val orders = albums?.value.orEmpty()
+        // Freeze the range of posts, not their files. A remote edit can remove a photo
+        // in another album while this gallery is open.
+        val rows = gallery()
+        val pages = if (image.postIds.isEmpty()) ids else remember(image, rows, orders) {
+            val current = rows.associateBy { it.id }
+            image.postIds.mapNotNull(current::get).filterNot { it.deleted }
+                .flatMap { it.orderedImages(orders) }.distinct()
+        }
+        if (pages.isEmpty()) SideEffect { opened = null }
+        else MediaViewer(media, pages, image.id, image.preview) { opened = null }
+    }
 }
 
 @Composable
@@ -165,7 +189,7 @@ private fun BoxScope.PhotoStripHints(strip: LazyListState, count: Int) {
         color = Color.White, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1)
 }
 
-private data class OpenedImage(val id: String, val pages: List<String>, val preview: Bitmap?)
+private data class OpenedImage(val id: String, val postIds: List<String>, val preview: Bitmap?)
 
 @Composable
 internal fun PhotoTile(id: String, modifier: Modifier, crop: Boolean = true, onOpen: (Bitmap?) -> Unit) {
@@ -218,7 +242,18 @@ internal fun MediaViewer(
     // Dialog installs its own Android URI handler. Keep the host's link policy.
     val openExternal = rememberExternalLink()
     ViewerDialog(dismiss) { controls ->
-        val pager = rememberPagerState(initialPage = ids.indexOf(initial)) { ids.size }
+        // Resolve a changed album by photo before selecting a full-size download by page.
+        var current by remember(initial) { mutableStateOf(initial) }
+        if (current !in ids) {
+            SideEffect { dismiss() }
+            return@ViewerDialog
+        }
+        val pager = key(ids) {
+            val start = remember { ids.indexOf(current).coerceAtLeast(0) }
+            rememberPagerState(initialPage = start) { ids.size }
+        }
+        val selectedPhoto = ids[pager.currentPage]
+        SideEffect { current = selectedPhoto }
         HorizontalPager(pager, Modifier.fillMaxSize().testTag("gallery"), beyondViewportPageCount = 1,
             key = { ids[it] }) { index ->
             val id = ids[index]
@@ -231,9 +266,9 @@ internal fun MediaViewer(
         if (ids.size > 1) Text("${pager.currentPage + 1} / ${ids.size}", color = Color.White,
             modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp)
                 .background(Color.Black.copy(alpha = .65f), RoundedCornerShape(16.dp)).padding(horizontal = 8.dp, vertical = 4.dp))
-        if (!cardUrls) key(pager.currentPage) {
+        if (!cardUrls) key(selectedPhoto) {
             CompositionLocalProvider(LocalContentColor provides Color.White) {
-                SaveOriginal(ids[pager.currentPage], Modifier.align(Alignment.TopStart)
+                SaveOriginal(selectedPhoto, Modifier.align(Alignment.TopStart)
                     .background(Color.Black.copy(alpha = .65f), RoundedCornerShape(22.dp)))
             }
         }

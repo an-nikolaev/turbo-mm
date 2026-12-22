@@ -39,7 +39,7 @@ internal class ChatController(
     val postPreviews = PostPreviewReader(scope, source, io, expired)
     val highlights = ChatHighlights(source, cache, features?.threads, io, expired)
     val editor = features?.edits?.let { api ->
-        PostEditor(scope, api, io, expired, features.attachments,
+        PostEditor(scope, api, io, expired, features.attachments, albums = cache as? SentAlbumStore,
             savedFiles = { edited(it, it.text, it) }) { post, text -> edited(post, text, null) }
     }
     private val changes = MutableStateFlow(ChatState())

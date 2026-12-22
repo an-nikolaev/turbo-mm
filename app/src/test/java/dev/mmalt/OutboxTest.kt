@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okio.Buffer
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -27,6 +28,9 @@ class OutboxTest {
     private val self = "s".repeat(26)
     private val photo = Attachment("f".repeat(26), "test.png", 8L)
     private val video = Attachment("v".repeat(26), "test.mp4", 128L)
+    private val photos = (1..3).map { Attachment(it.toString().repeat(26), "$it.png", 8L) }
+    private val album = first.copy(files = photos)
+    private val serverPhotos = listOf(photos[1], photos[0], photos[2])
 
     private fun post(item: Outgoing) = JSONObject().put("id", postId).put("user_id", self)
         .put("channel_id", item.target.channelId).put("root_id", item.target.rootId)
@@ -35,6 +39,102 @@ class OutboxTest {
     private fun TestScope.mediaQueue(execute: suspend (okhttp3.Request) -> String) =
         Outbox(backgroundScope, store, MattermostSender("test", execute), { expired = true },
             StandardTestDispatcher(testScheduler), { sent.add(it) })
+
+    private fun albumPost(item: Outgoing, metadata: List<Attachment> = serverPhotos) =
+        post(item).put("create_at", item.at).put("metadata", JSONObject().put("files", JSONArray(metadata.map {
+            it.toJson().put("mime_type", if (it in photos) "image/png" else "application/pdf")
+        })))
+
+    @Test fun restoredAlbumKeepsSelectionOrderAtHttpConfirmationEvenWhenServerReordersIds() = runTest {
+        store.storeOutgoing(album, false)
+        val result = albumPost(album.copy(files = serverPhotos))
+        val box = mediaQueue { request ->
+            calls += request.method
+            val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+            assertEquals(photos.map { it.id }, body.receiptFiles()?.toList())
+            result.toString()
+        }
+        box.directory(ids, true, self)
+        runCurrent()
+        assertEquals(1, store.deliveries.size)
+        assertTrue(box.items.value.isEmpty())
+        box.confirm(checkNotNull(result.receipt()))
+        runCurrent()
+        assertEquals(listOf("POST"), calls)
+        assertEquals(Triple(album.copy(delivery = Delivery.Sending), postId, self), store.deliveries.single())
+        assertEquals(listOf(SentMessage(channel, postId)), sent)
+        assertTrue(store.queued().isEmpty())
+    }
+
+    @Test fun socketBeforeHttpKeepsTheOriginalThreadAlbumExactlyOnce() = runTest {
+        val item = album.copy(target = thread)
+        val box = mediaQueue { request ->
+            calls += request.method
+            awaitCancellation()
+        }
+        box.directory(ids, true, self)
+        box.enqueue(item)
+        runCurrent()
+        assertEquals(Delivery.Sending, box.items.value.single().delivery)
+        val receipt = checkNotNull(albumPost(item.copy(files = serverPhotos)).receipt())
+        box.confirm(receipt)
+        box.confirm(receipt)
+        runCurrent()
+        assertEquals(listOf("POST"), calls)
+        assertEquals(Triple(item.copy(delivery = Delivery.Sending), postId, self), store.deliveries.single())
+        assertEquals(listOf(SentMessage(thread, postId)), sent)
+        assertTrue(store.queued().isEmpty())
+    }
+
+    @Test fun failedAlbumWriteStillDiscardsConfirmedMessageAcrossReconnectAndRestart() = runTest {
+        store.failAlbum = true
+        val box = mediaQueue { request ->
+            calls += request.method
+            albumPost(album.copy(files = serverPhotos)).toString()
+        }
+        box.directory(ids, true, self)
+        box.enqueue(album)
+        runCurrent()
+        assertEquals(1, store.deliveries.size)
+        assertTrue(box.items.value.isEmpty())
+        assertTrue(store.queued().isEmpty())
+        box.directory(ids, true, self)
+        mediaQueue { throw AssertionError("Already confirmed") }.directory(ids, true, self)
+        runCurrent()
+        assertEquals(listOf("POST"), calls)
+        assertEquals(listOf(SentMessage(channel, postId)), sent)
+    }
+
+    @Test fun onlyAnExactVisiblePostAlbumOverridesImageOrderWithoutIncludingDocuments() {
+        val doc = Attachment("d".repeat(26), "document.pdf")
+        val item = album.copy(files = listOf(photos[0], doc, photos[1], photos[2]))
+        val json = albumPost(item, serverPhotos + doc)
+        val parsed = json.toPost(postId, channel.channelId)
+        val selected = SentAlbum(channel.channelId, self, item.files.map { it.id })
+        val orders = mapOf(postId to selected)
+        val serverIds = serverPhotos.map { it.id }
+        assertEquals(serverIds, parsed.imageIds)
+        assertEquals(photos.map { it.id }, parsed.orderedImages(orders))
+        assertEquals(doc.id, parsed.files.single().id)
+        assertEquals(serverIds, parsed.orderedImages(emptyMap()))
+        assertEquals(serverIds, parsed.copy(id = self).orderedImages(orders))
+        assertEquals(serverIds, parsed.copy(channelId = other.channelId).orderedImages(orders))
+        assertEquals(serverIds, parsed.copy(userId = postId).orderedImages(orders))
+        val changed = item.copy(files = photos + video)
+        assertEquals(serverIds, albumPost(changed, serverPhotos + video).toPost(postId, channel.channelId)
+            .orderedImages(orders))
+        json.getJSONArray("file_ids").put("unknown")
+        assertEquals(serverIds, json.toPost(postId, channel.channelId).orderedImages(orders))
+        json.getJSONObject("metadata").put("redacted_file_count", 1)
+        assertTrue(json.toPost(postId, channel.channelId).orderedImages(orders).isEmpty())
+    }
+
+    @Test fun metadataMissingForOnePhotoNeverCreatesAnImageFromTheOrderHint() {
+        val partial = albumPost(album, serverPhotos.take(2)).toPost(postId, channel.channelId)
+        val orders = mapOf(postId to SentAlbum(channel.channelId, self, photos.map { it.id }))
+        assertEquals(photos[2].id, partial.files.single().id)
+        assertEquals(photos.take(2).map { it.id }, partial.orderedImages(orders))
+    }
 
     @Test fun uploadResponseCanReorderFilesOrReturnMetadataAndNullRoot() = runTest {
         val item = first.copy(files = listOf(video, photo))
@@ -142,6 +242,8 @@ class OutboxTest {
     // As in Room, rewriting a record changes its physical order. Reload through the real codec.
     private class Store : OutboxStore, FeatureCache {
         val rows = linkedMapOf<String, String>()
+        val deliveries = mutableListOf<Triple<Outgoing, String, String>>()
+        var failAlbum = false
         var beforeWrite: suspend (Outgoing) -> Unit = {}
         override suspend fun read(key: String) = rows[key]
         override suspend fun write(key: String, data: String) { rows[key] = data }
@@ -156,6 +258,11 @@ class OutboxTest {
             if (moveDraft) remove(item.target.key)
         }
         override suspend fun discard(item: Outgoing) = remove(item.key)
+        override suspend fun delivered(item: Outgoing, postId: String, owner: String) {
+            deliveries += Triple(item, postId, owner)
+            if (failAlbum) throw IOException("Could not save order")
+            discard(item)
+        }
     }
 
     private val store = Store()

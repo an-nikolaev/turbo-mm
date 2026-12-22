@@ -187,7 +187,8 @@ internal fun ChatPost.applyEdit(text: String, attachments: ChatPost?): ChatPost 
 internal class PostEditor(
     private val scope: CoroutineScope, private val api: MattermostEdits, private val io: CoroutineDispatcher,
     private val expired: () -> Unit, val attachments: AttachmentReader? = null,
-    private val savedFiles: ((ChatPost) -> Unit)? = null, private val saved: (ChatPost, String) -> Unit,
+    private val savedFiles: ((ChatPost) -> Unit)? = null, private val albums: SentAlbumStore? = null,
+    private val saved: (ChatPost, String) -> Unit,
 ) {
     private val changes = MutableStateFlow<EditState?>(null)
     val state = changes.asStateFlow()
@@ -241,14 +242,34 @@ internal class PostEditor(
         submit(edit.copy(busy = true, error = null))
     }
 
+    private fun EditState.withAlbumOrder(): EditState {
+        val album = albums?.sentAlbums?.value?.get(post.id) ?: return this
+        if (!album.matches(post.channelId, self, originalIds ?: return this)) return this
+        val byId = files.associateBy { it.id }
+        // Keep originalWireIds intact for the server-side conflict check.
+        return copy(originalIds = album.fileIds, files = album.fileIds.map(byId::getValue))
+    }
+
+    private suspend fun rememberAlbum(post: ChatPost, ids: List<String>) {
+        try {
+            albums?.setSentAlbum(post.id, SentAlbum(post.channelId, post.userId, ids))
+        } catch (e: Exception) {
+            // A local cache failure must not turn a confirmed edit into a retry.
+            currentCoroutineContext().ensureActive()
+        }
+    }
+
     private fun submit(edit: EditState) {
         changes.value = edit
         job = scope.launch {
             try {
                 if (edit.original == null) {
-                    changes.value = withContext(io) { api.load(edit) }
+                    changes.value = withContext(io) { api.load(edit) }.withAlbumOrder()
                 } else if (edit.filesChanged || edit.text.isBlank()) {
                     val updated = withContext(io) { api.saveFiles(edit) }
+                    if (edit.filesChanged) {
+                        rememberAlbum(updated, if (edit.files.size > 1) edit.files.map { it.id } else emptyList())
+                    }
                     changes.value = null
                     if (savedFiles != null) savedFiles.invoke(updated) else saved(updated, updated.text)
                 } else {
@@ -258,6 +279,7 @@ internal class PostEditor(
                 }
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
+                if (e is EditOrderRejected) rememberAlbum(e.updated, emptyList())
                 if (e is ChatHttpException && e.status == 401) {
                     changes.value = null
                     expired()
@@ -324,6 +346,9 @@ internal fun EditPostDialog(editor: PostEditor, directory: Directory) {
 private fun ColumnScope.EditPostBody(editor: PostEditor, edit: EditState, items: List<PendingUpload>) {
     val reader = editor.attachments
     val readOnly = edit.busy || edit.conflict
+    val remaining = MAX_ATTACHMENTS - edit.files.size - items.size
+    val allowPhotos = reader != null && edit.canAttach
+    val preview = rememberPhotoPreview(allowPhotos, remaining) { reader?.addToEdit(edit.post.id, it, editor) == true }
     val ui = LocalStrings.current
     val colors = MaterialTheme.colorScheme
     val requestFocus = remember { FocusRequester() }
@@ -340,22 +365,24 @@ private fun ColumnScope.EditPostBody(editor: PostEditor, edit: EditState, items:
         val panelHeight = (maxHeight - 48.dp).coerceAtLeast(0.dp)
         Column(Modifier.fillMaxSize()) {
             MessageScale {
-                BasicTextField(
-                    value = field, onValueChange = ::change, readOnly = readOnly,
-                    keyboardOptions = messageKeyboardOptions,
-                    cursorBrush = SolidColor(colors.primary),
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onBackground),
-                    modifier = Modifier.fillMaxWidth().weight(1f).testTag("edit-text")
-                        .focusRequester(requestFocus).onFocusChanged { focused = it.isFocused }
-                        .semantics { contentDescription = ui.editMessage }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    decorationBox = { inner ->
-                        Box {
-                            if (field.text.isEmpty()) Text(ui.message, color = colors.onSurfaceVariant)
-                            inner()
-                        }
-                    },
-                )
+                PhotoInput(allowPhotos, remaining, preview) { paste ->
+                    BasicTextField(
+                        value = field, onValueChange = ::change, readOnly = readOnly,
+                        keyboardOptions = messageKeyboardOptions,
+                        cursorBrush = SolidColor(colors.primary),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onBackground),
+                        modifier = Modifier.fillMaxWidth().weight(1f).testTag("edit-text")
+                            .then(paste).focusRequester(requestFocus).onFocusChanged { focused = it.isFocused }
+                            .semantics { contentDescription = ui.editMessage }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        decorationBox = { inner ->
+                            Box {
+                                if (field.text.isEmpty()) Text(ui.message, color = colors.onSurfaceVariant)
+                                inner()
+                            }
+                        },
+                    )
+                }
                 LaunchedEffect(Unit) { if (!readOnly) requestFocus.requestFocus() }
             }
             Column(Modifier.fillMaxWidth().heightIn(max = panelHeight)
@@ -373,7 +400,7 @@ private fun ColumnScope.EditPostBody(editor: PostEditor, edit: EditState, items:
     HorizontalDivider()
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).testTag("edit-actions"),
         verticalAlignment = Alignment.CenterVertically) {
-        if (reader != null) UploadPicker(edit.canAttach, MAX_ATTACHMENTS - edit.files.size - items.size) {
+        if (reader != null) UploadPicker(edit.canAttach, remaining, preview) {
             reader.addToEdit(edit.post.id, it, editor)
         }
         FormatToggle(formatting, !readOnly) { formatting = it }

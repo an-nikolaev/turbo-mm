@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,33 +90,46 @@ internal fun uploadsPending(target: MessageTarget): Boolean {
 }
 
 @Composable
-internal fun AttachmentButton(target: MessageTarget, draft: MessageDraft, composer: MessageComposer) {
+internal fun AttachmentButton(
+    target: MessageTarget, draft: MessageDraft, composer: MessageComposer, preview: (List<Uri>) -> Boolean,
+) {
     val reader = LocalAttachments.current ?: return
     key(target) {
         val pending by reader.pending.collectAsStateWithLifecycle()
         val uploading = pending.count { it.target == target && it.editId == null }
-        UploadPicker(!draft.locked, MAX_ATTACHMENTS - draft.files.size - uploading) {
+        UploadPicker(!draft.locked, MAX_ATTACHMENTS - draft.files.size - uploading, preview) {
             reader.add(target, it, composer)
         }
     }
 }
 
 @Composable
-internal fun UploadPicker(enabled: Boolean, remaining: Int, add: (List<Uri>) -> Boolean) {
+internal fun UploadPicker(
+    enabled: Boolean, remaining: Int, preview: (List<Uri>) -> Boolean, add: (List<Uri>) -> Boolean,
+) {
     val context = LocalContext.current
     val ui = LocalStrings.current
-    fun selected(uris: List<Uri>) {
-        if (uris.isNotEmpty() && !add(uris)) {
-            val message = ui.fileLabel("Could not attach files. Up to 10 per message.", "Не удалось добавить файлы. Не более 10 на сообщение.")
+    var pickingPhotos by rememberSaveable { mutableStateOf(false) }
+    // A reference to a local function compares equal across recompositions, even when
+    // it captured the locked draft. The launchers need the latest preview and slot count.
+    val selected: (List<Uri>) -> Unit = { uris ->
+        val photos = pickingPhotos
+        pickingPhotos = false
+        if (uris.isNotEmpty() && !(if (photos) preview(uris) else add(uris))) {
+            val message = if (uris.distinct().size > remaining) {
+                ui.fileLabel("Up to $MAX_ATTACHMENTS files per message.", "В одном сообщении может быть до $MAX_ATTACHMENTS файлов.")
+            } else {
+                ui.fileLabel("Could not attach files. Try again.", "Не удалось добавить файлы. Попробуйте ещё раз.")
+            }
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
     }
-    val documents = rememberLauncherForActivityResult(remember { ActivityResultContracts.OpenMultipleDocuments() }, ::selected)
+    val documents = rememberLauncherForActivityResult(remember { ActivityResultContracts.OpenMultipleDocuments() }, selected)
     val single = rememberLauncherForActivityResult(remember { PickVisualMedia() }) { uri ->
         if (uri != null) selected(listOf(uri))
     }
     val multiple = rememberLauncherForActivityResult(
-        remember { ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACHMENTS) }, ::selected,
+        remember { ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACHMENTS) }, selected,
     )
     fun pickFiles(type: String) {
         try {
@@ -125,6 +139,7 @@ internal fun UploadPicker(enabled: Boolean, remaining: Int, add: (List<Uri>) -> 
         }
     }
     fun pickMedia(type: PickVisualMedia.VisualMediaType) {
+        pickingPhotos = type == PickVisualMedia.ImageOnly
         val request = PickVisualMediaRequest.Builder().setMediaType(type)
         try {
             if (remaining == 1) single.launch(request.build())
@@ -152,11 +167,11 @@ internal fun UploadPicker(enabled: Boolean, remaining: Int, add: (List<Uri>) -> 
                 onClick = { menu = false; pickMedia(PickVisualMedia.VideoOnly) })
             DropdownMenuItem(text = { Text(ui.fileLabel("File", "Файл")) },
                 modifier = Modifier.testTag("attach-file"),
-                onClick = { menu = false; pickFiles("*/*") })
+                onClick = { menu = false; pickingPhotos = false; pickFiles("*/*") })
             if (remember { context.clipHasImage() }) DropdownMenuItem(
                 text = { Text(ui.mediaLabel("Paste image", "Вставить изображение")) },
                 modifier = Modifier.testTag("paste-image"),
-                onClick = { menu = false; context.pasteImage(ui, add) })
+                onClick = { menu = false; context.pasteImage(ui, preview) })
         }
     }
 }

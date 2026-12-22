@@ -1,6 +1,7 @@
 package dev.mmalt
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -108,6 +109,103 @@ class MessageEditsTest {
             Attachment(it, "photo.jpg").toJson().put("mime_type", "image/jpeg")
         })))
 
+    private class Albums : SentAlbumStore {
+        override val sentAlbums = MutableStateFlow(emptyMap<String, SentAlbum>())
+        var writes = 0
+        var failWrites = false
+        override suspend fun setSentAlbum(postId: String, album: SentAlbum) {
+            writes++
+            if (failWrites) throw IOException()
+            sentAlbums.value = if (album.fileIds.size < 2) sentAlbums.value - postId
+                else sentAlbums.value + (postId to album)
+        }
+    }
+
+    @Test fun onlyAnExactAlbumChangesTheInitialOrderAndCaptionEditsKeepIt() = runTest {
+        val wire = listOf(root, channel, me)
+        val album = SentAlbum(channel, me, listOf(channel, me, root))
+        val albums = Albums()
+        val api = MattermostEdits("fake") { request ->
+            photos(if (request.method == "GET") "old" else "new", wire).toString()
+        }
+        var saved: String? = null
+        val editor = PostEditor(this, api, StandardTestDispatcher(testScheduler), {}, albums = albums) { _, text ->
+            saved = text
+        }
+        for (stale in listOf(album.copy(channelId = root), album.copy(userId = root),
+            album.copy(fileIds = listOf(root, me, id)), album.copy(fileIds = wire + root))) {
+            albums.sentAlbums.value = mapOf(id to stale)
+            editor.open(post, me)
+            runCurrent()
+            assertEquals(wire.reversed(), editor.state.value!!.files.map { it.id })
+            editor.close()
+        }
+        albums.sentAlbums.value = mapOf(id to album)
+        editor.open(post, me)
+        runCurrent()
+        val edit = editor.state.value!!
+        assertEquals(wire, edit.originalWireIds)
+        assertEquals(album.fileIds, edit.originalIds)
+        assertEquals(album.fileIds, edit.files.map { it.id })
+        assertFalse(edit.canSave)
+        editor.change("new")
+        editor.confirm()
+        runCurrent()
+        assertEquals("new", saved)
+        assertEquals(0, albums.writes)
+    }
+
+    @Test fun rejectedDragClearsThePreviousLocalOrderForTheSameFiles() = runTest {
+        val wire = listOf(root, channel, me)
+        val albums = Albums()
+        albums.sentAlbums.value = mapOf(id to SentAlbum(channel, me, listOf(root, me, channel)))
+        val methods = mutableListOf<String>()
+        val api = MattermostEdits("fake") { request ->
+            methods += request.method
+            photos("old", wire).toString()
+        }
+        var saved: ChatPost? = null
+        val editor = PostEditor(this, api, StandardTestDispatcher(testScheduler), {},
+            savedFiles = { saved = it }, albums = albums) { _, _ -> }
+        editor.open(post, me)
+        runCurrent()
+        val files = editor.state.value!!.files
+        editor.reorderFiles(id, listOf(files[2], files[0], files[1]))
+        editor.confirm()
+        advanceUntilIdle()
+        assertTrue(editor.state.value!!.orderRejected)
+        assertNull(albums.sentAlbums.value[id])
+        assertEquals(wire.reversed(), saved?.imageIds)
+        assertEquals(listOf("GET", "GET", "PUT", "GET", "GET"), methods)
+    }
+
+    @Test fun keepingOnePhotoClearsTheAlbumAndCacheFailureNeverRetriesThePatch() = runTest {
+        val wire = listOf(root, channel)
+        for (failure in listOf(false, true)) {
+            val albums = Albums()
+            albums.sentAlbums.value = mapOf(id to SentAlbum(channel, me, wire))
+            albums.failWrites = failure
+            var writes = 0
+            val api = MattermostEdits("fake") { request ->
+                if (request.method == "PUT") writes++
+                photos("old", if (writes == 0) wire else listOf(root)).toString()
+            }
+            var saved: ChatPost? = null
+            val editor = PostEditor(this, api, StandardTestDispatcher(testScheduler), {},
+                savedFiles = { saved = it }, albums = albums) { _, _ -> }
+            editor.open(post, me)
+            runCurrent()
+            editor.detach(channel)
+            editor.confirm()
+            advanceUntilIdle()
+            assertEquals(1, writes)
+            assertEquals(1, albums.writes)
+            if (!failure) assertNull(albums.sentAlbums.value[id])
+            assertNull(editor.state.value)
+            assertEquals(listOf(root), saved?.imageIds)
+        }
+    }
+
     @Test fun movingOnlyExistingPhotosSendsOneOrderedPatchAndRecognizesACompletedRetry() = runTest {
         val wire = listOf(root, channel, me)
         val moved = listOf(channel, me, root)
@@ -203,21 +301,23 @@ class MessageEditsTest {
         assertEquals(3, reads)
     }
 
-    @Test fun replacingAllPhotosAcceptsTheServerOrderAndKeepsItInTheGallery() = runTest {
+    @Test fun replacingAllPhotosKeepsTheSelectedOrderSeparatelyFromTheServerResponse() = runTest {
         val old = listOf(root, "o".repeat(26))
         val files = ('a'..'d').map { Attachment(it.toString().repeat(26), "photo.jpg") }
         val ids = files.map { it.id }
+        val albums = Albums()
         val methods = mutableListOf<String>()
         val api = MattermostEdits("fake") { request ->
             methods += request.method
             if (request.method == "PUT") {
                 val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
                 assertEquals(ids, body.receiptFiles()?.toList())
-                photos("Текст", ids.reversed()).toString()
+                photos("Текст", ids).toString()
             } else photos("Текст", old).toString()
         }
         var saved: ChatPost? = null
-        val editor = PostEditor(this, api, StandardTestDispatcher(testScheduler), {}, savedFiles = { saved = it }) { _, _ ->
+        val editor = PostEditor(this, api, StandardTestDispatcher(testScheduler), {},
+            savedFiles = { saved = it }, albums = albums) { _, _ ->
             fail("Unexpected text-only confirmation")
         }
         editor.open(post, me)
@@ -229,8 +329,9 @@ class MessageEditsTest {
         editor.confirm()
         advanceUntilIdle()
         assertNull(editor.state.value)
-        assertEquals(ids, saved?.imageIds)
-        assertEquals(photos("Текст", ids.reversed()).toPost(id, channel).imageIds, saved?.imageIds)
+        assertEquals(ids.reversed(), saved?.imageIds)
+        assertEquals(SentAlbum(channel, me, ids), albums.sentAlbums.value[id])
+        assertEquals(ids, saved?.orderedImages(albums.sentAlbums.value))
         assertEquals(0, saved?.otherFiles)
         assertEquals(listOf("GET", "GET", "PUT"), methods)
     }

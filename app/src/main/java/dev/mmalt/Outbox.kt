@@ -48,6 +48,7 @@ internal interface OutboxStore {
     suspend fun queued(): List<Outgoing>
     suspend fun storeOutgoing(item: Outgoing, moveDraft: Boolean)
     suspend fun discard(item: Outgoing)
+    suspend fun delivered(item: Outgoing, postId: String, owner: String) = discard(item)
 }
 
 // Only an explicit Send enters the queue. A persisted Sending may already have reached the server.
@@ -95,7 +96,15 @@ internal class Outbox(
             val latest = items.value.firstOrNull { it.id == item.id } ?: return
             if (latest != item.copy(delivery = latest.delivery)) return
             withContext(NonCancellable) {
-                withContext(io) { store.discard(latest) }
+                withContext(io) {
+                    if (latest.files.size < 2) store.discard(latest)
+                    else try {
+                        store.delivered(latest, postId, self)
+                    } catch (_: Exception) {
+                        // A local order hint must never cause a confirmed post to be sent twice.
+                        store.discard(latest)
+                    }
+                }
                 changes.value = items.value - latest
                 checkedAt.remove(item.id)
                 if (current == latest) inFlight?.cancel()
@@ -103,6 +112,16 @@ internal class Outbox(
         }
         if (item.target.channelId in channels) sent(SentMessage(item.target, postId))
         start()
+    }
+
+    // Explicit retries of legacy drafts bypass the durable queue.
+    suspend fun rememberRetry(target: MessageTarget, postId: String, ids: List<String>) {
+        if (ids.size < 2 || store !is SentAlbumStore) return
+        try {
+            store.setSentAlbum(postId, SentAlbum(target.channelId, self, ids))
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+        }
     }
 
     fun confirm(receipt: DeliveryReceipt) {

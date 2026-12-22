@@ -271,6 +271,31 @@ class PeopleUiTest {
         }
     }
 
+    @Test fun directRowOwnsTheAvatarAndTheBeginningOfTheName() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val people = PeopleReader(scope, api, TypingSender(), {})
+        val taps = mutableListOf<String>()
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalPeople provides people, LocalStrings provides UiStrings.English) {
+                    ChatScreen(ChatState(directory = directory), { taps += it.id }, {}, {}, {}, {},
+                        onMarkRead = { error("Unexpected mark") })
+                }
+            }
+            val row = compose.onNodeWithTag("channel-$dm")
+            val title = compose.onNodeWithText("Alex", useUnmergedTree = true)
+            val avatar = with(compose.density) { 30.dp.toPx() }
+            title.performTouchInput { click(centerLeft.copy(x = 1f)) }
+            row.performTouchInput { click(center.copy(x = avatar)) }
+            row.performTouchInput { longClick(center.copy(x = avatar)) }
+            compose.onNodeWithTag("mark-read").assertIsDisplayed()
+            compose.runOnIdle {
+                assertEquals(listOf(dm, dm), taps)
+                assertNull(people.dialog)
+            }
+        } finally { scope.cancel() }
+    }
+
     @Test fun customStatusAppearsBesideDirectNameAndMessageAuthorAndSelfShowsAsYou() {
         val scope = CoroutineScope(Dispatchers.Main.immediate)
         val people = PeopleReader(scope, api, TypingSender(), {})

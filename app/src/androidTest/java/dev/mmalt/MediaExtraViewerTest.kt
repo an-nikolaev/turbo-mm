@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
@@ -37,6 +38,8 @@ class MediaExtraViewerTest {
     private val photo = "x".repeat(26)
     private val next = "y".repeat(26)
     private val clip = "v".repeat(26)
+    private val firstPost = ChatPost("p".repeat(26), "c".repeat(26), "u".repeat(26), "", 1, imageIds = listOf(photo))
+    private val secondPost = firstPost.copy(id = "q".repeat(26), createdAt = 2, imageIds = listOf(next))
     private val requests = CopyOnWriteArrayList<String>()
     private val gif by lazy { instrumentation.context.assets.open("preview.gif").use { it.readBytes() } }
     private val video by lazy { instrumentation.context.assets.open("preview.mp4").use { it.readBytes() } }
@@ -59,7 +62,7 @@ class MediaExtraViewerTest {
     @Test fun aTapStartsTheCurrentGifOnlyAndSwipeSelectsAnotherMessage() {
         compose.setContent {
             CompositionLocalProvider(LocalMedia provides media, LocalStrings provides UiStrings.English,
-                LocalGallery provides { listOf(photo, next) }) {
+                LocalGallery provides { listOf(firstPost, secondPost) }) {
                 Column(Modifier.safeDrawingPadding()) { PostImages(listOf(photo)) }
             }
         }
@@ -103,6 +106,77 @@ class MediaExtraViewerTest {
         compose.waitUntil(5000) { media.cached(photo, MediaSize.Original) != null }
         compose.onNodeWithText("2 / 2").assertIsDisplayed()
         assertFalse(requests.any { clip in it })
+    }
+
+    @Test fun lateReceiptReordersStripAndPreservesTheOpenPhoto() {
+        val third = "z".repeat(26)
+        val post = firstPost.copy(imageIds = listOf(next, photo, third))
+        val albums = mutableStateOf(emptyMap<String, SentAlbum>())
+        compose.setContent {
+            CompositionLocalProvider(LocalMedia provides media, LocalStrings provides UiStrings.English,
+                LocalSentAlbums provides albums, LocalGallery provides { listOf(post) }) {
+                Column(Modifier.safeDrawingPadding()) { PostRowContent(post, "You", "10:00", false) }
+            }
+        }
+        val previews = compose.onAllNodesWithTag("media-preview")
+        previews[0].performClick()
+        compose.waitUntil(5000) { media.cached(next, MediaSize.Original) != null }
+        compose.onNodeWithText("1 / 3").assertIsDisplayed()
+        compose.runOnIdle {
+            albums.value = mapOf(post.id to SentAlbum(post.channelId, post.userId, listOf(photo, next, third)))
+        }
+        compose.onNodeWithText("2 / 3").assertIsDisplayed()
+        assertFalse(requests.contains("/api/v4/files/$photo"))
+        compose.onNodeWithText("Close").performClick()
+        compose.onNodeWithTag("photo-strip-start").assertDoesNotExist()
+        previews[0].performClick()
+        compose.onNodeWithText("1 / 3").assertIsDisplayed()
+        compose.waitUntil(5000) { media.cached(photo, MediaSize.Original) != null }
+        assertEquals(listOf(next, photo, third), post.imageIds)
+    }
+
+    @Test fun changingTheViewedAlbumRemotelyDismissesARemovedPhoto() {
+        val third = "z".repeat(26)
+        val reply = secondPost.copy(imageIds = listOf(third, next))
+        val albums = mutableStateOf(mapOf(reply.id to SentAlbum(reply.channelId, reply.userId, listOf(next, third))))
+        val rows = mutableStateOf(listOf(firstPost, reply))
+        compose.setContent {
+            CompositionLocalProvider(LocalMedia provides media, LocalStrings provides UiStrings.English,
+                LocalSentAlbums provides albums, LocalGallery provides { rows.value }) {
+                Column(Modifier.safeDrawingPadding()) { PostImages(firstPost) }
+            }
+        }
+        compose.onNodeWithTag("media-preview").performClick()
+        compose.onNodeWithTag("gallery").performTouchInput { swipeLeft() }
+        compose.waitUntil(5000) { media.cached(next, MediaSize.Original) != null }
+        compose.onNodeWithText("2 / 3").assertIsDisplayed()
+        compose.runOnIdle { rows.value = listOf(firstPost, reply.copy(imageIds = listOf(third))) }
+        compose.onNodeWithTag("media-viewer").assertDoesNotExist()
+        compose.onNodeWithTag("media-preview").performClick()
+        compose.onNodeWithText("1 / 2").assertIsDisplayed()
+    }
+
+    @Test fun openingAnEarlierPostUsesTheConfirmedOrderInTheNextAlbum() {
+        val third = "z".repeat(26)
+        val post = secondPost.copy(reply = true, rootId = firstPost.id, imageIds = listOf(third, next))
+        val thread = ThreadState(true, firstPost.channelId, firstPost.id, firstPost, listOf(post), fetchedAt = 1)
+        val albums = mutableStateOf(emptyMap<String, SentAlbum>())
+        compose.setContent {
+            CompositionLocalProvider(LocalMedia provides media, LocalStrings provides UiStrings.English,
+                LocalSentAlbums provides albums, LocalGallery provides { listOf(firstPost, post) }) {
+                ThreadScreen(thread, Directory(selfId = post.userId), {}, {}, { _, _ -> }, { _, _ -> }, {})
+            }
+        }
+        compose.onNodeWithTag("thread-detail").performScrollToIndex(0)
+        compose.onAllNodesWithTag("media-preview")[0].performClick()
+        compose.waitUntil(5000) { media.cached(photo, MediaSize.Original) != null }
+        compose.runOnIdle {
+            albums.value = mapOf(post.id to SentAlbum(post.channelId, post.userId, listOf(next, third)))
+        }
+        compose.onNodeWithTag("gallery").performTouchInput { swipeLeft() }
+        compose.waitUntil(5000) { media.cached(next, MediaSize.Original) != null }
+        compose.onNodeWithText("2 / 3").assertIsDisplayed()
+        assertNull(media.cached(third, MediaSize.Original))
     }
 
     @Test fun carouselOpensSelectedImageAndViewerDistinguishesTapZoomAndDismiss() {
@@ -168,7 +242,7 @@ class MediaExtraViewerTest {
     @Test fun manualModeDoesNotPrefetchAdjacentPages() {
         runBlocking { media.configure(MediaPolicy(preload = Preload.Manual)) }
         compose.setContent {
-            CompositionLocalProvider(LocalMedia provides media, LocalGallery provides { listOf(photo, next) }) {
+            CompositionLocalProvider(LocalMedia provides media, LocalGallery provides { listOf(firstPost, secondPost) }) {
                 Column(Modifier.safeDrawingPadding()) { PostImages(listOf(photo)) }
             }
         }

@@ -60,6 +60,19 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.49.2")
+                Text(ui.channelText("Исправили выбор фото при первом открытии чата или треда. После выбора снимков снова открывается предпросмотр.",
+                    "Fixed photo selection when first opening a chat or thread. Selected photos now open in preview."))
+                ReleaseHeading("0.49.1")
+                Text(ui.channelText("Теперь после отправки фотографии на этом устройстве остаются в том порядке, в котором вы видели их в черновике.",
+                    "Photos you send now keep their draft order on this device."))
+                ReleaseHeading("0.49.0")
+                Text(ui.channelText("Перед загрузкой фото можно обрезать, добавить стрелки, рамки, рисунки и подписи. Нажмите «Прикрепить», когда всё готово.",
+                    "Preview photos before upload. Crop, draw, add arrows, frames and labels, then tap Attach."))
+                Text(ui.channelText("Вставляйте картинки из совместимых клавиатур. Перед загрузкой откроется тот же предпросмотр.",
+                    "Paste images from supported keyboards and review them before upload."))
+                Text(ui.channelText("В списке личных сообщений нажатие на имя или аватар открывает чат.",
+                    "Tap a name or avatar in the direct message list to open the conversation."))
                 ReleaseHeading("0.48.0")
                 Text(ui.channelText("Нажмите на @логин в сообщении, чтобы открыть профиль. Если сервер разрешает, в профиле видно, когда человек был в сети.",
                     "Tap a @username in a message to open the profile. When available, the profile shows when the person was last online."))

@@ -135,6 +135,7 @@ internal class MessageComposer(
     private val editors = mutableMapOf<MessageTarget, Editor>()
     private val delivered = MutableSharedFlow<SentMessage>()
     val sent = delivered.asSharedFlow()
+    val sentAlbums = (cache as? SentAlbumStore)?.sentAlbums
     val outbox = (cache as? OutboxStore)?.let { Outbox(scope, it, sender, expired, io, delivered::emit) }
     private val previews = MutableStateFlow(DraftIndex())
     val drafts = previews.asStateFlow()
@@ -413,6 +414,7 @@ internal class MessageComposer(
                 if (retry == null) editor.persist() else editor.publish()
                 return@launch
             }
+            outbox?.rememberRetry(target, id, draft.fileIds)
             editor.state.value = MessageDraft()
             editor.persist()
             delivered.emit(SentMessage(target, id))

@@ -18,6 +18,8 @@ import androidx.room.migration.Migration
 import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 
 @Entity(tableName = "directory")
@@ -184,6 +186,9 @@ internal interface ChatDao {
     @Query("SELECT cacheKey FROM extras WHERE part = 0 AND cacheKey GLOB 'thread:*:outbox:*' ORDER BY rowid")
     fun outboxKeys(): List<String>
 
+    @Query("SELECT * FROM extras WHERE part = 0 AND cacheKey GLOB 'thread:*:album:*'")
+    fun albumRows(): List<ExtraRow>
+
     @Query("DELETE FROM extras WHERE cacheKey = :key")
     fun removeExtra(key: String)
 
@@ -292,8 +297,53 @@ internal abstract class ChatDatabase : RoomDatabase() {
     }
 }
 
-internal class RoomChatCache(private val db: ChatDatabase) : ChatCache, FeatureCache, OutboxStore {
+internal class RoomChatCache(private val db: ChatDatabase) : ChatCache, FeatureCache, OutboxStore, SentAlbumStore {
     private val dao = db.chatDao()
+    private val albums = MutableStateFlow<Map<String, SentAlbum>>(emptyMap())
+    override val sentAlbums = albums.asStateFlow()
+    private var restoredAlbums = false
+
+    // All accesses to the index are serialized by Room transactions. Keep the original
+    // server order in posts and thread snapshots, including when the receipt arrives late.
+    private fun restoreAlbums(owner: String) {
+        if (restoredAlbums) return
+        albums.value = buildMap {
+            for (row in dao.albumRows()) {
+                val key = row.cacheKey.split(':')
+                if (key.size != 4 || !threadIdPattern.matches(key[1]) || !threadIdPattern.matches(key[3])) continue
+                val parts = row.data.decodeToString().split(',')
+                if (parts.first() != owner) continue
+                val album = SentAlbum(key[1], owner, parts.drop(1))
+                if (album.valid()) put(key[3], album)
+            }
+        }
+        restoredAlbums = true
+    }
+
+    private fun storeAlbum(postId: String, album: SentAlbum) {
+        if (!threadIdPattern.matches(postId) || !threadIdPattern.matches(album.channelId) ||
+            dao.directory()?.selfId != album.userId || !dao.joined(album.channelId)) return
+        restoreAlbums(album.userId)
+        if (album.fileIds.size < 2) return forgetAlbum(album.channelId, postId)
+        if (!album.valid()) return
+        val data = album.fileIds.joinToString(",", prefix = "${album.userId},").toByteArray()
+        dao.savePart(ExtraRow("thread:${album.channelId}:album:$postId", 0, data))
+        albums.value = albums.value + (postId to album)
+    }
+
+    private fun forgetAlbum(channel: String, id: String) {
+        dao.removeExtra("thread:$channel:album:$id")
+        if (albums.value[id]?.channelId == channel) albums.value = albums.value - id
+    }
+
+    override suspend fun setSentAlbum(postId: String, album: SentAlbum) = db.withTransaction {
+        storeAlbum(postId, album)
+    }
+
+    override suspend fun delivered(item: Outgoing, postId: String, owner: String) = db.withTransaction {
+        dao.removeExtra(item.key)
+        storeAlbum(postId, SentAlbum(item.target.channelId, owner, item.files.map { it.id }))
+    }
 
     suspend fun highlights(owner: String, channel: String? = null) = db.withTransaction {
         val rows = if (channel == null) dao.recentDirectPosts(owner) else dao.previewPosts(owner, channel)
@@ -308,6 +358,7 @@ internal class RoomChatCache(private val db: ChatDatabase) : ChatCache, FeatureC
         searchCache(dao, this, query, source, usernames)
 
     override suspend fun queued() = db.withTransaction {
+        if (!restoredAlbums) dao.directory()?.let { restoreAlbums(it.selfId) }
         dao.outboxKeys().mapNotNull { key ->
             val data = read(key) ?: return@mapNotNull null
             try { Outgoing.decode(key, data) } catch (_: org.json.JSONException) { null }
@@ -324,7 +375,10 @@ internal class RoomChatCache(private val db: ChatDatabase) : ChatCache, FeatureC
 
     override suspend fun discard(item: Outgoing) = db.withTransaction { dao.removeExtra(item.key) }
 
-    suspend fun clearPost(channel: String, id: String) = db.withTransaction { dao.clearPost(channel, id) }
+    suspend fun clearPost(channel: String, id: String) = db.withTransaction {
+        dao.clearPost(channel, id)
+        forgetAlbum(channel, id)
+    }
 
     override suspend fun cachedPost(id: String) = db.withTransaction { dao.cachedPost(id)?.post }
     suspend fun saveFollowing(root: String, following: Boolean) = db.withTransaction {
@@ -375,6 +429,7 @@ internal class RoomChatCache(private val db: ChatDatabase) : ChatCache, FeatureC
 
     override suspend fun directory(): Directory = db.withTransaction {
         val meta = dao.directory() ?: return@withTransaction Directory()
+        restoreAlbums(meta.selfId)
         Directory(dao.channels(), meta.selfId, meta.fetchedAt, dao.peers().associate { it.id to it.name }, meta.username)
     }
 
@@ -413,6 +468,7 @@ internal class RoomChatCache(private val db: ChatDatabase) : ChatCache, FeatureC
         dao.saveChannels(directory.channels.filter { !sameAccount || previous[it.id] != it }.map(::ChannelRow))
         dao.saveDirectory(DirectoryRow(directory.selfId, directory.fetchedAt, username = directory.username))
         storeNames(directory.names)
+        if (!sameAccount || removed.isNotEmpty()) albums.value = albums.value.filterValues { it.channelId in keep }
     }
 
     override suspend fun savePage(channelId: String, page: PostPage, before: String?, fetchedAt: Long) =
@@ -455,6 +511,8 @@ internal class RoomChatCache(private val db: ChatDatabase) : ChatCache, FeatureC
 
         // A tombstone can itself be the next cursor, but its content must not be retained.
         dao.savePosts(page.posts.mapIndexed { index, post ->
+            if ((post.deleted || post.caption == PostCaption.Disappearing) &&
+                (!restoredAlbums || post.id in albums.value)) forgetAlbum(channelId, post.id)
             PostRow(post.withoutHiddenContent(), start + index)
         })
         dao.saveTimeline(meta.copy(cursor = if (keepTail) meta.cursor else page.before))
@@ -469,5 +527,6 @@ internal class RoomChatCache(private val db: ChatDatabase) : ChatCache, FeatureC
     override suspend fun removeChannel(channelId: String) = db.withTransaction {
         dao.remove(listOf(channelId))
         dao.forgetThreads(channelId)
+        albums.value = albums.value.filterValues { it.channelId != channelId }
     }
 }

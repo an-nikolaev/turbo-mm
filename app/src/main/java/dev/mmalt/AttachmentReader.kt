@@ -85,6 +85,7 @@ internal class AttachmentReader(
     // A previous process may have died with an external viewer open.
     private val prepared = scope.async(Dispatchers.IO) {
         directory(app).deleteRecursively()
+        app.trimEditedPhotos()
         AttachmentPart.trim(partials(app))
     }
 
@@ -105,9 +106,11 @@ internal class AttachmentReader(
     }
 
     fun remove(key: Long) {
+        val item = uploads.value.firstOrNull { it.key == key }
         jobs.remove(key)?.cancel()
         thumbnails.remove("pending-$key")?.cancel()
         uploads.update { rows -> rows.filterNot { it.key == key } }
+        if (item != null) scope.launch(Dispatchers.IO) { app.deleteEditedPhoto(item.uri) }
     }
 
     fun thumbnail(id: String) = thumbnails.get(id)
@@ -196,6 +199,12 @@ internal class AttachmentReader(
                     val ready = uploads.value.firstOrNull { it.key == key } ?: return@withPermit
                     if (!attach(result, ready)) throw IOException("Draft unavailable")
                     thumbnails.attached(key, result.id)
+                    // Keep the private copy through retries and the local thumbnail decode.
+                    val preview = thumbnails.get(result.id)
+                    scope.launch(Dispatchers.IO) {
+                        preview?.join()
+                        app.deleteEditedPhoto(item.uri)
+                    }
                     uploads.update { rows ->
                         rows.mapNotNull { if (it.key == key) null else it.afterCompletion(ready, result) }
                     }
@@ -297,6 +306,7 @@ internal class AttachmentReader(
         fun clear(context: Context) {
             directory(context).deleteRecursively()
             partials(context).deleteRecursively()
+            File(context.cacheDir, "photo-edits").deleteRecursively()
         }
     }
 }

@@ -461,7 +461,7 @@ private fun MessageRow(
             if (body.hasBotCards || body.messageText(ui).isNotEmpty() || body.edited) {
                 if (folds != null) CollapsibleMessage(body, folds) else MessageContents(body)
             }
-            if (post.imageIds.isNotEmpty()) PostImages(post.imageIds)
+            if (post.imageIds.isNotEmpty()) PostImages(post)
             MessagePreviews(post)
             if (post.files.isNotEmpty()) AttachmentList(post.files)
             PostReactions(post)

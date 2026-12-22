@@ -121,9 +121,10 @@ internal fun ReaderScreen(reader: ChatController, state: ChatState, signOut: () 
         LocalPostLinkHistory provides links,
         LocalRecentChats provides reader.visits,
         LocalBotActions provides reader.botActions, LocalBotDirectory provides state.directory,
+        LocalSentAlbums provides features.composer?.sentAlbums?.collectAsStateWithLifecycle(),
         LocalGallery provides {
-            if (thread.visible) (listOfNotNull(thread.root) + thread.replies).flatMap { it.imageIds }
-            else state.displayed.posts.asReversed().flatMap { it.imageIds }
+            if (thread.visible) listOfNotNull(thread.root) + thread.replies
+            else state.displayed.posts.asReversed()
         },
         LocalChatLink provides follow, LocalPostActions provides postActions,
         LocalScheduled provides scheduled, LocalAttachments provides features.attachments,

@@ -71,7 +71,14 @@ private fun MessageEditor(draft: MessageDraft, target: MessageTarget, composer: 
     val hint = if (target.rootId.isNotEmpty()) ui.replyInThread else ui.message
     val scheduled = LocalScheduled.current
     val command = draft.scheduledAt == null && draft.text.isSlashCommand()
-    val enabled = !uploadsPending(target) && draft.canSend && (!command || draft.canRunCommand())
+    val reader = LocalAttachments.current
+    val uploading = reader?.pending?.collectAsStateWithLifecycle()?.value.orEmpty()
+        .count { it.target == target && it.editId == null }
+    // Keep the selection above both toolbar layouts, including across rotation with Aa open.
+    val remaining = MAX_ATTACHMENTS - draft.files.size - uploading
+    val allowPhotos = reader != null && !draft.locked && !draft.loading
+    val preview = rememberPhotoPreview(allowPhotos, remaining) { reader?.add(target, it, composer) == true }
+    val enabled = uploading == 0 && draft.canSend && (!command || draft.canRunCommand())
     var schedule by remember { mutableStateOf(false) }
     var formatting by remember { mutableStateOf(false) }
     var showEmoji by remember { mutableStateOf(false) }
@@ -153,25 +160,27 @@ private fun MessageEditor(draft: MessageDraft, target: MessageTarget, composer: 
             if (error != null && !(command && draft.priority != null)) Text(error, Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 style = MaterialTheme.typography.bodySmall, color = colors.error)
             AttachmentStrip(target, draft, composer)
-            BasicTextField(
-                value = value, onValueChange = ::change,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("message-input")
-                    .focusRequester(requestFocus)
-                    .acceptMedia(target, composer)
-                    .onFocusChanged { focused = it.isFocused }
-                    .semantics { contentDescription = hint }.padding(horizontal = 8.dp, vertical = 12.dp),
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-                cursorBrush = SolidColor(colors.primary),
-                keyboardOptions = messageKeyboardOptions,
-                maxLines = 5, enabled = !draft.loading, readOnly = draft.locked,
-                decorationBox = { inner ->
-                    Box(contentAlignment = Alignment.CenterStart) {
-                        if (value.text.isEmpty()) Text(hint, color = colors.onSurfaceVariant,
-                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                        inner()
-                    }
-                },
-            )
+            PhotoInput(allowPhotos, remaining, preview) { paste ->
+                BasicTextField(
+                    value = value, onValueChange = ::change,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("message-input")
+                        .focusRequester(requestFocus)
+                        .then(paste)
+                        .onFocusChanged { focused = it.isFocused }
+                        .semantics { contentDescription = hint }.padding(horizontal = 8.dp, vertical = 12.dp),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+                    cursorBrush = SolidColor(colors.primary),
+                    keyboardOptions = messageKeyboardOptions,
+                    maxLines = 5, enabled = !draft.loading, readOnly = draft.locked,
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (value.text.isEmpty()) Text(hint, color = colors.onSurfaceVariant,
+                                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            inner()
+                        }
+                    },
+                )
+            }
         }
         val formats: @Composable () -> Unit = { FormattingBar(value, ::change) }
         ComposerTools(formatting && !draft.locked && !draft.loading, formats) { inline ->
@@ -182,7 +191,7 @@ private fun MessageEditor(draft: MessageDraft, target: MessageTarget, composer: 
                 val width = (maxWidth / 7f).coerceIn(40.dp, 48.dp)
                 CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides width) {
                     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                        AttachmentButton(target, draft, composer)
+                        AttachmentButton(target, draft, composer, preview)
                         FormatToggle(formatting, !draft.locked) { formatting = it }
                         if (people != null) IconButton({ insert(value.insertMention()) }, enabled = !draft.locked,
                             modifier = Modifier.testTag("message-mention").semantics {

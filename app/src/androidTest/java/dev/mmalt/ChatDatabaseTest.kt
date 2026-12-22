@@ -64,6 +64,77 @@ class ChatDatabaseTest {
         assertEquals(listOf(post("new")), local.timeline(room.id).posts)
     }
 
+    @Test fun confirmedAlbumOrderSurvivesReopeningAndFollowsPostMembershipAndAccount() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "sent-albums-${UUID.randomUUID()}.db"
+        suspend fun withStore(check: suspend RoomChatCache.() -> Unit) {
+            val disk = ChatDatabase.open(context, name)
+            try { RoomChatCache(disk).check() } finally { disk.close() }
+        }
+        val channel = room.copy(id = "c".repeat(26))
+        val other = room.copy(id = "d".repeat(26))
+        val owner = "u".repeat(26)
+        val rooms = Directory(listOf(channel, other), owner, 40)
+        val ids = listOf("z", "a", "f").map { it.repeat(26) }
+        val album = SentAlbum(channel.id, owner, ids)
+        val sent = ChatPost("p".repeat(26), channel.id, owner, "", 100, imageIds = listOf(ids[1], ids[0], ids[2]))
+        val item = Outgoing("i".repeat(26), MessageTarget(channel.id), "",
+            ids.map { Attachment(it, "$it.jpg") }, 90, Delivery.Unconfirmed)
+        val replyId = "r".repeat(26)
+        val otherId = "s".repeat(26)
+        val reply = SentAlbum(channel.id, owner, listOf("m".repeat(26), "l".repeat(26)))
+        val retained = SentAlbum(other.id, owner, listOf("x".repeat(26), "w".repeat(26)))
+        try {
+            withStore {
+                replaceDirectory(rooms)
+                storeOutgoing(item, moveDraft = false)
+                discard(item)
+                assertEquals(emptyList<Outgoing>(), queued())
+                assertEquals(emptyMap<String, SentAlbum>(), sentAlbums.value)
+                storeOutgoing(item, moveDraft = false)
+                savePage(channel.id, PostPage(listOf(sent), null), null, 110)
+                assertEquals(listOf(item), queued())
+                delivered(item, sent.id, owner)
+                assertEquals(mapOf(sent.id to album), sentAlbums.value)
+            }
+            withStore {
+                assertEquals(emptyList<Outgoing>(), queued())
+                assertEquals(mapOf(sent.id to album), sentAlbums.value)
+                val restored = timeline(channel.id).posts.single()
+                assertEquals(sent, restored)
+                assertEquals(ids, restored.orderedImages(sentAlbums.value))
+                setSentAlbum(replyId, reply)
+                setSentAlbum(otherId, retained)
+                clearPost(channel.id, sent.id)
+                assertEquals(mapOf(replyId to reply, otherId to retained), sentAlbums.value)
+                val removed = sent.copy(id = "t".repeat(26), deleted = true)
+                setSentAlbum(removed.id, album)
+                savePage(channel.id, PostPage(listOf(removed), null), null, 120)
+                assertEquals(mapOf(replyId to reply, otherId to retained), sentAlbums.value)
+            }
+            withStore {
+                directory()
+                assertEquals(mapOf(replyId to reply, otherId to retained), sentAlbums.value)
+                removeChannel(channel.id)
+                assertEquals(mapOf(otherId to retained), sentAlbums.value)
+                replaceDirectory(rooms)
+            }
+            withStore {
+                directory()
+                assertEquals(mapOf(otherId to retained), sentAlbums.value)
+                replaceDirectory(rooms.copy(selfId = "v".repeat(26)))
+                assertEquals(emptyMap<String, SentAlbum>(), sentAlbums.value)
+                replaceDirectory(rooms)
+            }
+            withStore {
+                directory()
+                assertEquals(emptyMap<String, SentAlbum>(), sentAlbums.value)
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+    }
+
     @Test fun v10KeepsPostsDraftsAndProgressThenRefreshPersistsMembershipAcrossReopen() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "membership-${UUID.randomUUID()}.db"

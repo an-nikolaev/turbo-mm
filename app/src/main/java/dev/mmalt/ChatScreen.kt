@@ -578,7 +578,9 @@ private fun ChannelList(
                             Mark(if (channel.kind == ChannelKind.Public) Glyph.Globe else Glyph.Lock, tint)
                         }
                         ChannelKind.Direct, ChannelKind.Group -> Box(if (muted) Modifier.alpha(.55f) else Modifier) {
-                            if (channel.kind == ChannelKind.Direct) PersonAvatar(channel.peerId ?: directory.selfId, title, 24.dp)
+                            if (channel.kind == ChannelKind.Direct) PersonAvatar(
+                                channel.peerId ?: directory.selfId, title, 24.dp, clickable = false,
+                            )
                             else Initials(title, channel.id, 24.dp)
                         }
                     }
