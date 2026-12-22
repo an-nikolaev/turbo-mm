@@ -1,12 +1,18 @@
 package dev.mmalt
 
 import android.content.Context
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -112,6 +118,102 @@ class MessageInteractionTest {
             scope.cancel()
             db.close()
             context.deleteDatabase(name)
+        }
+    }
+
+    // Sample the top padding, clear of text, avatars and rounded corners.
+    private fun SemanticsNodeInteraction.rowColor() = captureToImage().toPixelMap().let { it[it.width / 2, 2] }
+
+    @Test fun pressHighlightsOnlyTouchedMessageAndTapOpensWithoutWaiting() = withPostActions { actions ->
+        val chat = ChatState(directory, room, Timeline(listOf(second, first), 100))
+        val thread = ThreadState(true, room.id, first.id, first,
+            listOf(second.copy(rootId = first.id, reply = true)), fetchedAt = 100)
+        var inThread by mutableStateOf(false)
+        val opened = mutableListOf<String>()
+        compose.setContent {
+            CompositionLocalProvider(LocalPostActions provides actions) {
+                MaterialTheme {
+                    Surface {
+                        if (inThread) ThreadScreen(thread, directory, {}, {}, { _, _ -> }, { _, _ -> }, {})
+                        else ChatTimeline(chat, {}, {}, {}, { opened += it }, {}, {}, null, null)
+                    }
+                }
+            }
+        }
+        val body = compose.onNodeWithTag("message-body-${first.id}", useUnmergedTree = true)
+        val neighbor = compose.onNodeWithTag("message-body-${second.id}", useUnmergedTree = true)
+        for (threadOpen in listOf(false, true)) {
+            compose.runOnIdle { inThread = threadOpen }
+            val before = body.rowColor()
+            val untouched = neighbor.rowColor()
+            compose.mainClock.autoAdvance = false
+            try {
+                body.performTouchInput { down(center) }
+                compose.mainClock.advanceTimeByFrame()
+                compose.waitUntil(1500) { body.rowColor() != before }
+                assertEquals(untouched, neighbor.rowColor())
+                body.assert(!isSelected())
+                compose.onNodeWithTag("message-copy").assertDoesNotExist()
+                body.performTouchInput { up() }
+                compose.mainClock.advanceTimeByFrame()
+                assertEquals(listOf(first.id), opened)
+                assertNotEquals(before, body.rowColor())
+                compose.mainClock.advanceTimeBy(160)
+                compose.waitUntil(1500) { body.rowColor() == before }
+                body.assert(!isSelected())
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
+        }
+    }
+
+    @Test fun cancelSwipeAndScrollClearTheMessagePress() {
+        val prefs = ThemePreferences().apply { messages(MessageLayout(swipe = RightSwipe.Thread)) }
+        var opened = 0
+        compose.setContent {
+            CompositionLocalProvider(LocalThemePreferences provides prefs) {
+                MaterialTheme {
+                    Surface {
+                        Column(Modifier.height(200.dp).verticalScroll(rememberScrollState())) {
+                            Spacer(Modifier.height(56.dp))
+                            PostRowContent(first, "Author", "12:00", grouped = false) { opened++ }
+                            Spacer(Modifier.height(240.dp))
+                        }
+                    }
+                }
+            }
+        }
+        val body = compose.onNodeWithTag("message-body-${first.id}", useUnmergedTree = true)
+        val before = body.rowColor()
+        fun press() {
+            body.performTouchInput { down(center) }
+            compose.mainClock.advanceTimeByFrame()
+            compose.waitUntil(1500) { body.rowColor() != before }
+        }
+        fun assertCleared() {
+            compose.mainClock.advanceTimeBy(32)
+            compose.waitUntil(1500) { body.rowColor() == before }
+        }
+        compose.mainClock.autoAdvance = false
+        try {
+            press()
+            body.performTouchInput { cancel() }
+            assertCleared()
+            assertEquals(0, opened)
+            press()
+            body.performTouchInput { moveBy(Offset(76.dp.toPx(), 0f)) }
+            assertCleared()
+            body.performTouchInput { up() }
+            assertEquals(1, opened)
+            val top = body.fetchSemanticsNode().boundsInRoot.top
+            press()
+            body.performTouchInput { repeat(2) { moveBy(Offset(0f, -14.dp.toPx())) } }
+            assertCleared()
+            assertTrue(body.fetchSemanticsNode().boundsInRoot.top < top)
+            body.performTouchInput { up() }
+            assertEquals(1, opened)
+        } finally {
+            compose.mainClock.autoAdvance = true
         }
     }
 

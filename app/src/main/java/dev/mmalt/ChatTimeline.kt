@@ -1,5 +1,8 @@
 package dev.mmalt
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -402,6 +406,7 @@ private fun MessageRow(
     val actions = LocalPostActions.current
     val ui = LocalStrings.current
     var showMenu by remember(post.id, post.deleted, actions != null) { mutableStateOf(false) }
+    var press by remember(post.id) { mutableStateOf<Animatable<Float, AnimationVector1D>?>(null) }
     val layout = LocalThemePreferences.current?.layout ?: MessageLayout()
     // Preserve the hit targets of links, thumbnails and reactions inside the message.
     val expandFirst = layout.expandFirst && folds != null
@@ -415,15 +420,27 @@ private fun MessageRow(
         }
         .pointerInput(post.id, actions != null, onThread != null, expandFirst) {
             detectTapGestures(
+                onPress = {
+                    val current = Animatable(.10f)
+                    press = current
+                    try {
+                        if (tryAwaitRelease() && !showMenu) current.animateTo(0f, tween(120))
+                    } finally {
+                        // A second press can start before the previous fade finishes.
+                        if (press === current) press = null
+                    }
+                },
                 onTap = if (onThread != null || expandFirst) { _ -> open() } else null,
-                onLongPress = if (actions != null) { _ -> showMenu = true } else null,
+                onLongPress = if (actions != null) { _ -> press = null; showMenu = true } else null,
             )
         }
     val menuHighlight = if (showMenu && actions != null) {
         MessageActions(actions, post, author, onThread, folds?.selection) { showMenu = false }
         Modifier.background(colors.primary.copy(alpha = .16f), MaterialTheme.shapes.small)
             .semantics { selected = true }
-    } else Modifier
+    } else Modifier.drawBehind {
+        press?.let { drawRect(colors.onSurface, alpha = it.value) }
+    }
     val action = when {
         post.deleted -> RightSwipe.Off
         layout.swipe == RightSwipe.Thread -> if (onThread == null) RightSwipe.Off else RightSwipe.Thread

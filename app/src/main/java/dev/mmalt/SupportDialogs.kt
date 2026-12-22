@@ -60,6 +60,9 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.49.4")
+                Text(ui.channelText("В чатах и тредах сообщение подсвечивается сразу при касании. При прокрутке подсветка исчезает, а при удержании остаётся до закрытия меню.",
+                    "Messages in chats and threads now highlight on touch. Scrolling clears the highlight. Touch and hold to keep it until the menu closes."))
                 ReleaseHeading("0.49.3")
                 Text(ui.channelText("При удержании сообщение подсвечивается. В меню видны дата и время до секунды. Исправили скачки меню при резкой прокрутке.",
                     "Touch and hold a message to highlight it and see the date and time down to the second. Fixed menu jumps on fast swipes."))
