@@ -111,6 +111,28 @@ class ThreadScreenTest {
         compose.onNodeWithTag("thread-root-225").assertIsDisplayed()
     }
 
+    @Test fun openingThreadFromChannelHidesTheReplyMarker() {
+        val room = ChatChannel("room", ChannelKind.Public, "Чат", 1)
+        val directory = Directory(listOf(room), "me", 1)
+        val root = ChatPost("root", room.id, "me", "Тема", 10, replyCount = 1)
+        val reply = ChatPost("response", room.id, "me", "Реплика", 20, reply = true, rootId = root.id)
+        val chat = ChatState(directory, room, Timeline(listOf(reply), 100))
+        val thread = ThreadState(true, room.id, root.id, root, listOf(reply), fetchedAt = 100)
+        var opened by mutableStateOf<String?>(null)
+        compose.setContent {
+            MaterialTheme {
+                if (opened == root.id) ThreadScreen(thread, directory, {}, {}, { _, _ -> }, { _, _ -> }, {})
+                else ChatTimeline(chat, {}, {}, {}, { opened = it }, {}, {}, null, null)
+            }
+        }
+        val marker = compose.onNodeWithText("↳ Ответ", useUnmergedTree = true)
+        marker.assertIsDisplayed()
+        compose.onNodeWithTag("replies-${reply.id}").performClick()
+        compose.onNodeWithTag("thread-detail").assertIsDisplayed()
+        compose.onNodeWithText(reply.text).assertIsDisplayed()
+        marker.assertDoesNotExist()
+    }
+
     @Test fun imageOnlyPreviewOpensThreadAndJumpUsesRootRatherThanReply() {
         val room = ChatChannel("room", ChannelKind.Public, "Чат", 1)
         val directory = Directory(listOf(room), "me", 1)

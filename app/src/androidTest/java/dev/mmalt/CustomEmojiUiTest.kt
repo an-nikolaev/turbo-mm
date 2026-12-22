@@ -131,7 +131,9 @@ class CustomEmojiUiTest {
             images.assertCountEquals(1)
             compose.onNodeWithTag("add-reaction-${post.id}").performClick()
             compose.onNodeWithTag("emoji-search").performTextInput("взху")
-            awaitTag("emoji-vzhuh")
+            compose.waitUntil(5000) {
+                compose.onAllNodes(hasTestTag("emoji-vzhuh") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            }
             compose.onNodeWithTag("emoji-vzhuh").performClick()
             compose.waitUntil(5000) { reader.frequent.names.value.first() == "vzhuh" }
             compose.onNodeWithTag("reaction-${post.id}-vzhuh").assertIsSelected()

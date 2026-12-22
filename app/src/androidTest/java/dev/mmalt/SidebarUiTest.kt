@@ -19,6 +19,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -101,6 +102,32 @@ class SidebarUiTest {
         compose.onNodeWithText("18").assertDoesNotExist()
         compose.onNodeWithTag("channel-dm").assertTextContains("11")
         compose.onNodeWithTag("channel-group").assertTextContains("7")
+    }
+
+    @Test fun liveMuteMovesChannelBelowSiblingsWithoutHidingItsBadgesOrReorderingSearch() {
+        val rooms = List(3) { ChatChannel("r$it", ChannelKind.Public, "Room $it", 1, teamId = "team") }
+        val state = ChatState(directory = Directory(rooms, "me", 1))
+        val folder = SidebarFolder("team:f", "team", "channels", "", "manual", false, rooms.map { it.id })
+        var muted by mutableStateOf(false)
+        val preferences = ThemePreferences().apply { setUnreadCounts(true) }
+        compose.setContent {
+            CompositionLocalProvider(LocalThemePreferences provides preferences) {
+                val sidebar = SidebarState(listOf(folder), mapOf("r1" to ChatBadge(37, 2, muted = muted)))
+                ChatScreen(state, {}, {}, {}, {}, {}, sidebar = sidebar)
+            }
+        }
+        val row = compose.onNodeWithTag("channel-r1")
+        val sibling = compose.onNodeWithTag("channel-r2")
+        fun aboveSibling() = row.fetchSemanticsNode().boundsInRoot.top < sibling.fetchSemanticsNode().boundsInRoot.top
+        assertTrue(aboveSibling())
+        compose.runOnIdle { muted = true }
+        row.assertTextContains("37").assertTextContains("@2")
+        assertTrue(!aboveSibling())
+        compose.runOnIdle { muted = false }
+        assertTrue(aboveSibling())
+        compose.runOnIdle { muted = true }
+        compose.onNodeWithTag("filter").performTextInput("Room")
+        assertTrue(aboveSibling())
     }
 
     @Test fun mutedDirectAndGroupKeepCountsOnlyWhenVisible() {

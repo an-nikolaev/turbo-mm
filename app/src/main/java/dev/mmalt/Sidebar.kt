@@ -80,6 +80,7 @@ internal data class SidebarSection(
     val parentId: String? = null,
     val workspace: Boolean = false,
     val recentDirects: Boolean = false,
+    val mutedLast: Boolean = false,
 ) {
     fun preview(badges: Map<String, ChatBadge>, expanded: Boolean = !folded): List<ChatChannel> = when {
         workspace -> emptyList() // The workspace's own child sections render the rows.
@@ -87,8 +88,23 @@ internal data class SidebarSection(
         recentDirects && channels.size > RECENT_DIRECT_COUNT -> channels.filterIndexed { index, channel ->
             index < RECENT_DIRECT_COUNT || channel.listBadge(badges) != null
         }
+        mutedLast && channels.size > 1 && badges.isNotEmpty() -> channels.mutedChannelsLast(badges)
         else -> channels
     }
+}
+
+// Keep the cached folder in server order. Only the expanded preview follows live mute changes.
+private fun List<ChatChannel>.mutedChannelsLast(badges: Map<String, ChatBadge>): List<ChatChannel> {
+    fun ChatChannel.moveToEnd() = (kind == ChannelKind.Public || kind == ChannelKind.Private) && badges[id]?.muted == true
+    val first = indexOfFirst { it.moveToEnd() }
+    if (first < 0 || indexOfLast { !it.moveToEnd() } < first) return this
+    val result = ArrayList<ChatChannel>(size)
+    val muted = ArrayList<ChatChannel>()
+    forEachIndexed { index, channel ->
+        if (index >= first && channel.moveToEnd()) muted.add(channel) else result.add(channel)
+    }
+    result.addAll(muted)
+    return result
 }
 
 private fun fallbackTitles(ui: UiStrings) = mapOf(
@@ -169,6 +185,7 @@ internal fun sidebarSections(
     val byTeam = folders.filter { it.type != "favorites" && it.type != "direct_messages" }.groupBy { it.teamId }
     fun section(
         id: String, title: String, rows: List<ChatChannel>, collapsed: Boolean = false, messages: Boolean = false,
+        mutedLast: Boolean = !messages,
     ): SidebarSection? {
         val matches = if (search.isEmpty() || title.contains(search, true)) rows else rows.filter {
             val name = it.label(directory, ui)
@@ -179,7 +196,7 @@ internal fun sidebarSections(
         }
         if (matches.isEmpty()) return null
         return SidebarSection(id, title, matches, search.isEmpty() && (sidebar.folds[id] ?: collapsed),
-            recentDirects = messages && search.isEmpty())
+            recentDirects = messages && search.isEmpty(), mutedLast = mutedLast && search.isEmpty())
     }
     fun combined(group: List<SidebarFolder>): SidebarSection? {
         val first = group.firstOrNull() ?: return null
@@ -188,7 +205,7 @@ internal fun sidebarSections(
         val orderedRows = if (messages || group.size > 1 && first.sorting == "recent") {
             rows.sortedByDescending { it.updatedAt }
         } else rows
-        return section(first.id, first.title, orderedRows, first.collapsed, messages)
+        return section(first.id, first.title, orderedRows, first.collapsed, messages, mutedLast = false)
     }
     fun teamSections(teamId: String): List<SidebarSection> = buildList {
         for (folder in byTeam[teamId].orEmpty()) {

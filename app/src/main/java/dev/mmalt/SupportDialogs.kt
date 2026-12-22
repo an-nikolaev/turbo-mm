@@ -60,6 +60,15 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.49.3")
+                Text(ui.channelText("При удержании сообщение подсвечивается. В меню видны дата и время до секунды. Исправили скачки меню при резкой прокрутке.",
+                    "Touch and hold a message to highlight it and see the date and time down to the second. Fixed menu jumps on fast swipes."))
+                Text(ui.channelText("Окно выбора реакций и эмодзи остаётся на месте, пока вы вводите и стираете запрос.",
+                    "The reaction and emoji picker stays in place as you type or erase your search."))
+                Text(ui.channelText("Прочитанные, непрочитанные и заглушённые каналы лучше различаются по цвету. Заглушённые каналы переместились в конец своих папок, кроме избранного.",
+                    "Read, unread and muted channels have more distinct colors. Muted channels appear at the bottom of each folder except Favorites."))
+                Text(ui.channelText("Убрали лишнюю метку «Ответ» внутри тредов. Кнопки под полем ввода лучше видны в тёмной теме.",
+                    "Removed the redundant Reply label inside threads and improved toolbar contrast in dark mode."))
                 ReleaseHeading("0.49.2")
                 Text(ui.channelText("Исправили выбор фото при первом открытии чата или треда. После выбора снимков снова открывается предпросмотр.",
                     "Fixed photo selection when first opening a chat or thread. Selected photos now open in preview."))

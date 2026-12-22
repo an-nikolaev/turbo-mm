@@ -1,7 +1,14 @@
 package dev.mmalt
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.TextRange
@@ -47,16 +54,28 @@ class ComposerShortcutsTest {
         val supported: suspend () -> Boolean = { true }
         try {
             compose.setContent {
-                MaterialTheme {
+                MaterialTheme(colorScheme = Night) {
                     CompositionLocalProvider(LocalComposer provides composer, LocalScheduled provides scheduled,
                         LocalPeople provides people, LocalPrioritySupport provides supported,
-                        LocalStrings provides UiStrings.English) { MessageInput(target.channelId, root) }
+                        LocalContentColor provides Color.Black, LocalStrings provides UiStrings.English) {
+                        Box(Modifier.background(Night.background)) { MessageInput(target.channelId, root) }
+                    }
                 }
             }
             val draft = compose.runOnIdle { composer.open(target) }
             compose.waitUntil(5000) { !draft.value.loading }
             val field = compose.onNodeWithTag("message-input")
             val command = compose.onNodeWithTag("message-command")
+            fun iconBrightness(tag: String): Float {
+                val pixels = compose.onNodeWithTag(tag).captureToImage().toPixelMap()
+                var brightest = 0f
+                for (y in 0 until pixels.height) for (x in 0 until pixels.width)
+                    brightest = maxOf(brightest, pixels[x, y].luminance())
+                return brightest
+            }
+            for (tag in listOf("message-mention", "message-command", "message-emoji"))
+                assertTrue(tag, iconBrightness(tag) > .45f)
+            assertTrue(iconBrightness("message-schedule") in .04f..0.4f)
             command.performClick()
             field.assertIsFocused().assertTextContains("/").performTextClearance()
             compose.onNodeWithTag("message-mention").performClick()
@@ -64,6 +83,7 @@ class ComposerShortcutsTest {
             command.assertIsNotEnabled()
             val schedule = compose.onNodeWithTag("message-schedule")
             schedule.assertIsEnabled()
+            assertTrue(iconBrightness("message-schedule") > .45f)
             compose.waitUntil(5000) { compose.onAllNodesWithTag("message-priority").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("message-priority").performClick()
             compose.onNodeWithTag("priority-Urgent").performClick()

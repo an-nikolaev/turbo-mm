@@ -1,11 +1,16 @@
 package dev.mmalt
 
 import android.content.Context
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +18,8 @@ import kotlinx.coroutines.cancel
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import java.time.LocalDateTime
+import java.time.ZoneId
 import java.util.UUID
 
 class MessageInteractionTest {
@@ -87,8 +94,7 @@ class MessageInteractionTest {
         compose.runOnIdle { assertEquals("two", result) }
     }
 
-    @Test fun selectingMoreMessagesSuppressesLinksAndWorksInAThread() {
-        readMarkdown(second.text)
+    private fun withPostActions(test: (PostActions) -> Unit) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "selection-${UUID.randomUUID()}.db"
         val db = ChatDatabase.open(context, name)
@@ -99,39 +105,96 @@ class MessageInteractionTest {
             override suspend fun posts(channelId: String, before: String?) = PostPage(emptyList(), null)
         }
         val reader = ChatController(scope, source, RoomChatCache(db), {})
-        val actions = PostActions(reader)
-        var inThread by mutableStateOf(false)
-        var opened = 0
-        val chat = ChatState(directory, room, Timeline(listOf(second, first), 100))
-        val thread = ThreadState(true, room.id, first.id, first,
-            listOf(second.copy(rootId = first.id, reply = true)), fetchedAt = 100)
         try {
-            compose.setContent {
-                CompositionLocalProvider(LocalPostActions provides actions, LocalChatLink provides { opened++ }) {
-                    MaterialTheme {
-                        if (inThread) ThreadScreen(thread, directory, {}, {}, { _, _ -> }, { _, _ -> }, {},
-                            onVisible = {}, onRead = {})
-                        else ChatTimeline(chat, {}, {}, {}, { opened++ }, {}, {}, null, null)
-                    }
-                }
-            }
-            repeat(2) {
-                compose.onNodeWithText("First", useUnmergedTree = true).performTouchInput { longClick() }
-                compose.onNodeWithTag("message-select").performScrollTo().performClick()
-                compose.onNodeWithTag("selection-${first.id}").assertIsOn()
-                compose.onNodeWithTag("selection-${second.id}").performTouchInput { click() }.assertIsOn()
-                compose.onNodeWithTag("selection-cancel").assertTextContains("2", substring = true).performClick()
-                compose.onNodeWithTag("selection-copy").assertDoesNotExist()
-                compose.runOnIdle {
-                    assertEquals(0, opened)
-                    inThread = true
-                }
-            }
+            test(PostActions(reader))
         } finally {
             kotlinx.coroutines.runBlocking { reader.stop() }
             scope.cancel()
             db.close()
             context.deleteDatabase(name)
+        }
+    }
+
+    @Test fun fastSwipeDoesNotThrowTheMenuUpAndSwipeDownStillClosesIt() = withPostActions { actions ->
+        var open by mutableStateOf(true)
+        val time = LocalDateTime.of(2025, 1, 7, 17, 4, 31).atZone(ZoneId.systemDefault()).toInstant()
+        val post = first.copy(createdAt = time.toEpochMilli())
+        compose.setContent {
+            CompositionLocalProvider(LocalStrings provides UiStrings.English) {
+                if (open) MaterialTheme { MessageActions(actions, post, "Alex", null) { open = false } }
+            }
+        }
+        val menu = compose.onNode(hasScrollAction() and hasAnyDescendant(hasTestTag("message-copy")))
+        val top = menu.fetchSemanticsNode().boundsInRoot.top
+        compose.mainClock.autoAdvance = false
+        try {
+            for (handle in listOf(false, true)) {
+                menu.performTouchInput {
+                    val start = if (handle) center.copy(y = -24.dp.toPx()) else percentOffset(.5f, .9f)
+                    swipe(start, start.copy(y = start.y - height * .8f), 60L)
+                }
+                repeat(24) {
+                    compose.mainClock.advanceTimeByFrame()
+                    assertEquals("handle=$handle", top, menu.fetchSemanticsNode().boundsInRoot.top, 2f)
+                }
+            }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.onNodeWithTag("message-timestamp").assertTextEquals("7 Jan 2025 · 17:04:31")
+        menu.performTouchInput { swipeDown(durationMillis = 120L) }
+        compose.runOnIdle { assertFalse(open) }
+    }
+
+    @Test fun fastSwipeStillReachesTheLastActionInATallMenu() {
+        compose.setContent {
+            MaterialTheme {
+                MessageMenuSheet({}) {
+                    Text("First action")
+                    Spacer(Modifier.height(1100.dp))
+                    Text("Last action")
+                }
+            }
+        }
+        val menu = compose.onNode(hasScrollAction() and hasAnyDescendant(hasText("First action")))
+        val last = compose.onNodeWithText("Last action")
+        last.assertIsNotDisplayed()
+        menu.performTouchInput { swipeUp(durationMillis = 80L) }
+        last.assertIsDisplayed()
+    }
+
+    @Test fun selectingMoreMessagesSuppressesLinksAndWorksInAThread() = withPostActions { actions ->
+        readMarkdown(second.text)
+        var inThread by mutableStateOf(false)
+        var opened = 0
+        val chat = ChatState(directory, room, Timeline(listOf(second, first), 100))
+        val thread = ThreadState(true, room.id, first.id, first,
+            listOf(second.copy(rootId = first.id, reply = true)), fetchedAt = 100)
+        compose.setContent {
+            CompositionLocalProvider(LocalPostActions provides actions, LocalChatLink provides { opened++ }) {
+                MaterialTheme {
+                    if (inThread) ThreadScreen(thread, directory, {}, {}, { _, _ -> }, { _, _ -> }, {},
+                        onVisible = {}, onRead = {})
+                    else ChatTimeline(chat, {}, {}, {}, { opened++ }, {}, {}, null, null)
+                }
+            }
+        }
+        val target = compose.onNodeWithTag("message-body-${first.id}", useUnmergedTree = true)
+        val neighbor = compose.onNodeWithTag("message-body-${second.id}", useUnmergedTree = true)
+        repeat(2) {
+            compose.onNodeWithText("First", useUnmergedTree = true).performTouchInput { longClick() }
+            target.assertIsSelected()
+            neighbor.assert(!isSelected())
+            compose.onNodeWithTag("message-select").performScrollTo().performClick()
+            compose.onNodeWithTag("selection-${first.id}").assertIsOn()
+            compose.onNodeWithTag("selection-${second.id}").performTouchInput { click() }.assertIsOn()
+            compose.onNodeWithTag("selection-cancel").assertTextContains("2", substring = true).performClick()
+            compose.onNodeWithTag("selection-copy").assertDoesNotExist()
+            target.assert(!isSelected())
+            compose.runOnIdle {
+                assertEquals(0, opened)
+                inThread = true
+            }
         }
     }
 }

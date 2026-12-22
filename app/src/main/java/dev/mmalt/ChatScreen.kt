@@ -518,7 +518,6 @@ private fun ChannelList(
                 val title = channel.label(directory, ui)
                 val badge = channel.listBadge(sidebar.badges)
                 val muted = sidebar.badges[channel.id]?.muted == true
-                val mutedTint = if (colors === Navy) Color(0xFF818B9E) else colors.onSurfaceVariant.copy(alpha = .74f)
                 val mentions = badge?.mentions ?: 0L
                 val showRowCount = showUnread || channel.kind == ChannelKind.Direct || channel.kind == ChannelKind.Group
                 val hiddenUnread = !showRowCount && (badge?.unread ?: 0) > 0
@@ -569,12 +568,7 @@ private fun ChannelList(
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            val tint = when {
-                                muted -> mutedTint
-                                colors !== Navy -> colors.primary
-                                badge != null -> Color.White
-                                else -> NavyReadIcon
-                            }
+                            val tint = colors.channelTint(badge != null, muted, icon = true)
                             Mark(if (channel.kind == ChannelKind.Public) Glyph.Globe else Glyph.Lock, tint)
                         }
                         ChannelKind.Direct, ChannelKind.Group -> Box(if (muted) Modifier.alpha(.55f) else Modifier) {
@@ -586,11 +580,7 @@ private fun ChannelList(
                     }
                     Row(Modifier.weight(1f).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(title, Modifier.weight(1f, fill = false),
-                            color = when {
-                                muted -> mutedTint
-                                badge == null && colors === Navy -> NavyReadTitle
-                                else -> colors.onBackground
-                            },
+                            color = colors.channelTint(badge != null, muted),
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = if (badge != null && !muted) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -657,7 +647,7 @@ private fun Shortcut(
 ) {
     val colors = MaterialTheme.colorScheme
     val unread = badge.hasUnread()
-    val text = if (unread || colors !== Navy) colors.onBackground else NavyReadTitle
+    val text = colors.channelTint(unread)
     val ui = LocalStrings.current
     var menuOpen by remember(markReactionsRead != null) { mutableStateOf(false) }
     val actions = if (markReactionsRead == null) Modifier.clickable(onClick = open)
@@ -670,7 +660,7 @@ private fun Shortcut(
     }.then(actions).heightIn(min = 36.dp)
         .padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-            Mark(icon, if (!unread && colors === Navy) NavyReadIcon else text)
+            Mark(icon, colors.channelTint(unread, icon = true))
             if (menuOpen && markReactionsRead != null) DropdownMenu(true, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(
                     text = { Text(ui.markAllReactionsRead) },

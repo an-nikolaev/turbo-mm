@@ -181,6 +181,48 @@ class SidebarTest {
         assertEquals(listOf(group, direct), fallback.last().channels)
     }
 
+    @Test fun muteChangesOnlyExpandedChannelPreviewsAndKeepsServerOrderWithinEachGroup() {
+        val fourth = first.copy(id = "c4", title = "Delta", updatedAt = 4)
+        val chats = directory.copy(channels = listOf(first, second, third, fourth))
+        val manual = listOf(second, first, fourth, third)
+        val folder = SidebarFolder("work", team, "custom", "Work", "manual", false, manual.map { it.id })
+        val badges = mapOf(
+            second.id to ChatBadge(4, 1, muted = true), third.id to ChatBadge(muted = true),
+            fourth.id to ChatBadge(2, 1),
+        )
+        for ((sorting, order) in listOf(
+            "manual" to manual,
+            "alpha" to listOf(first, second, fourth, third),
+            "recent" to listOf(fourth, third, second, first),
+        )) {
+            val state = SidebarState(listOf(folder.copy(sorting = sorting)), badges)
+            val section = sidebarSections(chats, state).single()
+            val (muted, active) = order.partition { it == second || it == third }
+            assertEquals(active + muted, section.preview(badges))
+            assertEquals(order, section.channels)
+            assertEquals(order, section.preview(emptyMap()))
+            assertEquals(listOf(fourth), section.preview(badges, expanded = false))
+            assertEquals(ChatBadge(2, 1), section.channels.totalBadge(badges))
+            assertEquals(order, sidebarSections(chats, state, "Work").single().preview(badges))
+        }
+        val favorite = folder.copy(type = "favorites")
+        assertEquals(manual, sidebarSections(chats, SidebarState(listOf(favorite))).single().preview(badges))
+    }
+
+    @Test fun onlyPublicAndPrivateChannelsMoveInDefaultFallbackAndMixedFolders() {
+        val badges = mapOf(third.id to ChatBadge(muted = true), direct.id to ChatBadge(muted = true),
+            group.id to ChatBadge(2, muted = true))
+        val fallback = sidebarSections(directory, SidebarState())
+        assertEquals(listOf(first, third), fallback.first().preview(badges))
+        assertEquals(listOf(group, direct), fallback.last().preview(badges))
+        val folder = SidebarFolder("normal", team, "channels", "", "manual", false, listOf(third.id, second.id, first.id))
+        val normal = sidebarSections(directory, SidebarState(listOf(folder))).first()
+        assertEquals(listOf(second, first, third), normal.preview(badges))
+        val mixed = folder.copy(type = "custom", channels = listOf(direct.id, third.id, group.id, first.id))
+        val custom = sidebarSections(directory, SidebarState(listOf(mixed))).first()
+        assertEquals(listOf(direct, group, first, third), custom.preview(badges))
+    }
+
     @Test fun directLimitCombinesGroupsAndPeopleAndPreservesUnreadAndSearch() {
         val chats = (1..556).map {
             val template = if (it % 2 == 0) direct else group

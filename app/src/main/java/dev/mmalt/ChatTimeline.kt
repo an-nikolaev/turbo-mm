@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -400,7 +401,7 @@ private fun MessageRow(
     val colors = MaterialTheme.colorScheme
     val actions = LocalPostActions.current
     val ui = LocalStrings.current
-    var showMenu by remember(post.id) { mutableStateOf(false) }
+    var showMenu by remember(post.id, post.deleted, actions != null) { mutableStateOf(false) }
     val layout = LocalThemePreferences.current?.layout ?: MessageLayout()
     // Preserve the hit targets of links, thumbnails and reactions inside the message.
     val expandFirst = layout.expandFirst && folds != null
@@ -418,7 +419,11 @@ private fun MessageRow(
                 onLongPress = if (actions != null) { _ -> showMenu = true } else null,
             )
         }
-    if (showMenu && actions != null) MessageActions(actions, post, author, onThread, folds?.selection) { showMenu = false }
+    val menuHighlight = if (showMenu && actions != null) {
+        MessageActions(actions, post, author, onThread, folds?.selection) { showMenu = false }
+        Modifier.background(colors.primary.copy(alpha = .16f), MaterialTheme.shapes.small)
+            .semantics { selected = true }
+    } else Modifier
     val action = when {
         post.deleted -> RightSwipe.Off
         layout.swipe == RightSwipe.Thread -> if (onThread == null) RightSwipe.Off else RightSwipe.Thread
@@ -440,7 +445,7 @@ private fun MessageRow(
     val botHeader = post.fromIntegration ||
         grouped && observedProfileSlot(post.userId, showStatus, presence = false)?.bot == true
     val showHeader = !grouped || botHeader
-    Row(Modifier.testTag("message-body-${post.id}").then(gestures).then(swipe)
+    Row(Modifier.testTag("message-body-${post.id}").then(gestures).then(swipe).then(menuHighlight)
         .padding(top = if (showHeader) spacing.first.dp else spacing.grouped.dp, bottom = spacing.bottom.dp)) {
         if (!showHeader) {
             Text(time, Modifier.width(38.dp).padding(top = 3.dp), color = colors.onSurfaceVariant,
@@ -453,7 +458,7 @@ private fun MessageRow(
                 if (botHeader) BotBadge()
                 else if (showStatus) UserStatusIcon(post.userId, post = true)
                 Text(time, Modifier.padding(start = 8.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                if (post.reply) Text(ui.reply, Modifier.padding(start = 8.dp),
+                if (post.reply && onThread != null) Text(ui.reply, Modifier.padding(start = 8.dp),
                     color = colors.primary, style = MaterialTheme.typography.labelMedium)
             }
             if (!post.deleted) post.priority?.let { PriorityLabel(it) }

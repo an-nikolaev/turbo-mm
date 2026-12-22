@@ -14,6 +14,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -40,8 +41,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import androidx.core.view.WindowCompat
 
-internal val NavyReadTitle = Color(0xFF96A5C4)
-internal val NavyReadIcon = Color(0xFF687797)
+internal val NavyReadTitle = Color(0xFFADBCDA)
+internal val NavyReadIcon = Color(0xFFA1B3D4)
 internal val Navy = darkColorScheme(
     background = Color(0xFF1F325C), onBackground = Color.White,
     surface = Color(0xFF1F325C), onSurface = Color(0xFFE7EFFF),
@@ -50,6 +51,16 @@ internal val Navy = darkColorScheme(
     primary = Color(0xFFACCFFF), onPrimary = Color(0xFF092650),
     error = Color(0xFFFF999B), onError = Color(0xFF4D0513),
 )
+
+// Opaque muted tints keep even the quietest label readable on its list background.
+internal fun ColorScheme.channelTint(unread: Boolean, muted: Boolean = false, icon: Boolean = false): Color = when {
+    muted && this === Navy -> Color(0xFF8F9CBA)
+    muted && this === Night -> Color(0xFF808CA1)
+    muted -> Color(0xFF687284)
+    unread -> onBackground
+    this === Navy -> if (icon) NavyReadIcon else NavyReadTitle
+    else -> onSurfaceVariant
+}
 
 internal enum class ThemeMode(val title: (UiStrings) -> String) {
     System(UiStrings::systemTheme), Light(UiStrings::light), Dark(UiStrings::dark),

@@ -108,6 +108,23 @@ class AppThemeTest {
         }
     }
 
+    @Test fun channelTitlesAndIconsHaveThreeReadableContrastLevelsInEveryTheme() {
+        for (colors in listOf(Day, Night, Navy)) {
+            val background = colors.background.luminance() + .05f
+            for (icon in listOf(false, true)) {
+                fun contrast(unread: Boolean, muted: Boolean = false): Float {
+                    val ink = colors.channelTint(unread, muted, icon).luminance() + .05f
+                    return maxOf(ink, background) / minOf(ink, background)
+                }
+                val unread = contrast(true)
+                val read = contrast(false)
+                val muted = contrast(false, muted = true)
+                assertTrue(unread > read && read > muted && muted >= 4.5f)
+                assertEquals(colors.channelTint(false, true, icon), colors.channelTint(true, true, icon))
+            }
+        }
+    }
+
     @Test fun blueListDoesNotOverrideTheConversationAndSystemModeFollowsAndroid() {
         for (dark in listOf(false, true)) {
             for (mode in ThemeMode.entries) {

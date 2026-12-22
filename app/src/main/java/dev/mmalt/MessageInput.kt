@@ -60,7 +60,9 @@ internal fun MessageInput(channelId: String, rootId: String = "") {
                 composer.flush(target)
             }
         }
-        MessageScale { MessageEditor(draft, target, composer) }
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+            MessageScale { MessageEditor(draft, target, composer) }
+        }
     }
 }
 

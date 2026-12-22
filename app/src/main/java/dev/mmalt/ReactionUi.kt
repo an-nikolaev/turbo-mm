@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 
@@ -98,6 +100,10 @@ internal fun ReactionPicker(post: ChatPost, onDismiss: () -> Unit) {
 internal fun EmojiSelection(title: String, onDismiss: () -> Unit, onPick: (EmojiChoice) -> Unit) {
     var query by remember { mutableStateOf("") }
     val filtered = emojiResults(query)
+    // Keep the previous frame while filtering, but never allow a tap on an outdated result.
+    var previous by remember(LocalCustomEmoji.current) { mutableStateOf<List<EmojiChoice>>(emptyList()) }
+    if (filtered != null) SideEffect { previous = filtered }
+    val visible = filtered ?: previous
     val animations = remember { Semaphore(8) }
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
@@ -113,16 +119,28 @@ internal fun EmojiSelection(title: String, onDismiss: () -> Unit, onPick: (Emoji
                     quickEmoji.forEach { item -> EmojiButton(item, Modifier.weight(1f), "quick", animations, onPick) }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                when {
-                    filtered == null -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 20.dp))
-                    filtered.isEmpty() -> Text(LocalStrings.current.noEmoji, Modifier.padding(16.dp))
-                    else -> key(query) {
-                        LazyVerticalGrid(GridCells.Adaptive(46.dp), Modifier.weight(1f).testTag("emoji-grid"),
-                            contentPadding = PaddingValues(bottom = 12.dp)) {
-                            items(filtered, key = { it.name }) { item ->
-                                EmojiButton(item, Modifier, "emoji", animations, onPick)
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    if (visible.isNotEmpty()) {
+                        val grid = rememberLazyGridState()
+                        LaunchedEffect(query, filtered != null) {
+                            if (filtered != null) grid.requestScrollToItem(0)
+                        }
+                        LazyVerticalGrid(GridCells.Adaptive(46.dp), Modifier.fillMaxSize().testTag("emoji-grid"),
+                            state = grid, contentPadding = PaddingValues(bottom = 12.dp)) {
+                            items(visible, key = { it.name }) { item ->
+                                EmojiButton(item, Modifier, "emoji", animations, onPick, enabled = filtered != null)
                             }
                         }
+                    } else if (filtered != null) {
+                        Text(LocalStrings.current.noEmoji, Modifier.padding(16.dp))
+                    }
+                    if (filtered == null) {
+                        var showProgress by remember { mutableStateOf(false) }
+                        LaunchedEffect(Unit) {
+                            delay(150)
+                            showProgress = true
+                        }
+                        if (showProgress) LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
                 }
             }
@@ -133,9 +151,10 @@ internal fun EmojiSelection(title: String, onDismiss: () -> Unit, onPick: (Emoji
 @Composable
 private fun EmojiButton(
     emoji: EmojiChoice, modifier: Modifier, tag: String, animations: Semaphore, onPick: (EmojiChoice) -> Unit,
+    enabled: Boolean = true,
 ) {
     Box(modifier.heightIn(min = 48.dp).testTag("$tag-${emoji.name}")
-        .semantics { contentDescription = emoji.name }.clickable { onPick(emoji) },
+        .semantics { contentDescription = emoji.name }.clickable(enabled = enabled) { onPick(emoji) },
         contentAlignment = Alignment.Center) {
         EmojiGlyph(emoji.name, emoji.unicode, emoji.customId, 26.dp, animations)
     }

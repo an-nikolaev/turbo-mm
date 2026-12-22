@@ -7,14 +7,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -74,6 +81,59 @@ class ReactionUiTest {
             assertEquals(listOf("POST", "DELETE", "POST"), requests.toList())
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test fun reactionSearchKeepsItsSizeAndFocusWhenTypingAndErasing() {
+        val catalog = CustomEmojiIndex(mapOf("prism_demo" to "e".repeat(26)))
+        compose.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalStrings provides UiStrings.English, LocalCustomEmoji provides catalog) {
+                    ReactionPicker(post) {}
+                }
+            }
+        }
+        val search = compose.onNodeWithTag("emoji-search")
+        val dialog = compose.onNode(isDialog())
+        fun awaitTag(tag: String) = compose.waitUntil(5000) {
+            compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+        }
+        search.performClick().performTextInput("rocket")
+        awaitTag("emoji-rocket")
+        val size = dialog.fetchSemanticsNode().size
+        val field = search.fetchSemanticsNode().boundsInRoot
+        fun assertStable() {
+            search.assertIsFocused()
+            assertEquals(size, dialog.fetchSemanticsNode().size)
+            assertEquals(field, search.fetchSemanticsNode().boundsInRoot)
+        }
+        fun changeQuery(query: String) {
+            compose.mainClock.autoAdvance = false
+            try {
+                if (query.isEmpty()) search.performTextClearance() else search.performTextReplacement(query)
+                repeat(4) {
+                    compose.mainClock.advanceTimeByFrame()
+                    assertStable()
+                }
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
+        }
+        changeQuery("rocketzzzzzzz")
+        compose.waitUntil(5000) {
+            compose.onAllNodesWithText(UiStrings.English.noEmoji).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("emoji-rocket").assertDoesNotExist()
+        assertStable()
+        changeQuery("rocket")
+        awaitTag("emoji-rocket")
+        assertStable()
+        val available = hasTestTag("emoji-prism_demo") and isEnabled()
+        for (query in listOf("", "п", "пр", "при", "пр", "п", "")) {
+            changeQuery(query)
+            compose.waitUntil(5000) { compose.onAllNodes(available).fetchSemanticsNodes().isNotEmpty() }
+            if (query.isEmpty()) awaitTag("quick-fire")
+            assertStable()
         }
     }
 
