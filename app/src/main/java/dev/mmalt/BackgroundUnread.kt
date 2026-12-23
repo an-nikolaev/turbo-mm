@@ -33,6 +33,11 @@ internal data class BackgroundDelta(val direct: Long = 0, val mentions: Long = 0
 
 internal val backgroundIntervals = listOf(15, 30, 60)
 
+// A slower account shares the faster account's wake-ups. Include failed attempts so
+// an unavailable server does not get retried on every tick. Allow for scheduler jitter.
+internal fun backgroundCheckDue(minutes: Int, attemptedAt: Long, now: Long = System.currentTimeMillis()): Boolean =
+    attemptedAt <= 0L || now < attemptedAt || now - attemptedAt >= (minutes - 1) * 60_000L
+
 internal data class NotificationOptions(
     val direct: Boolean = true,
     val mentions: Boolean = true,
@@ -128,8 +133,8 @@ internal fun backgroundRequest(session: ServerSession): Request =
         .header("Cache-Control", "no-store")
         .build()
 
-internal fun backgroundMemberships(source: BufferedSource): List<BackgroundUnread> {
-    var owner: String? = null
+internal fun backgroundMemberships(source: BufferedSource, expectedUserId: String = ""): List<BackgroundUnread> {
+    var owner: String? = expectedUserId.takeIf { it.isNotBlank() }
     val rows = mutableListOf<BackgroundUnread>()
     while (!source.exhausted()) {
         val member = JSONObject(source.readUtf8LineStrict(256L * 1024))
@@ -146,7 +151,7 @@ internal fun backgroundMemberships(source: BufferedSource): List<BackgroundUnrea
         rows += BackgroundUnread(member.getString("channel_id"), member.getLong("last_viewed_at"),
             if (direct) count else 0, if (direct) 0 else count, member.optLong("last_update_at"), muted)
     }
-    require(owner != null)
+    require(rows.isNotEmpty())
     return rows.distinctBy { it.channelId }
 }
 
@@ -165,7 +170,7 @@ internal suspend fun fetchBackgroundUnread(session: ServerSession): List<Backgro
                 try {
                     val rows = response.use {
                         if (it.code != 200) throw ChatHttpException(it.code)
-                        backgroundMemberships(it.body.source())
+                        backgroundMemberships(it.body.source(), session.userId)
                     }
                     pending.resume(rows)
                 } catch (e: ChatHttpException) {

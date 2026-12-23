@@ -110,7 +110,7 @@ internal fun ReaderScreen(reader: ChatController, state: ChatState, signOut: () 
             Timeline(listOf(post), fetchedAt, names = names), focusReply = post.id)
     }
     CompositionLocalProvider(LocalMedia provides features.media, LocalUsername provides state.directory.username,
-        LocalNoticeEditors provides remember(reader) { androidx.compose.runtime.mutableIntStateOf(0) },
+        LocalNoticeEditors provides (LocalNoticeEditors.current ?: remember(reader) { androidx.compose.runtime.mutableIntStateOf(0) }),
         LocalCustomEmoji provides (features.emojis?.index?.collectAsStateWithLifecycle()?.value ?: CustomEmojiIndex.Empty),
         LocalBookmarks provides bookmarks, LocalThreadReader provides threads,
         LocalPeople provides features.people, LocalChannelManager provides features.channels,

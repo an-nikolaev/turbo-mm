@@ -414,10 +414,16 @@ internal class RoomChatCache(private val db: ChatDatabase) : ChatCache, FeatureC
 
     override suspend fun write(key: String, data: String) = db.withTransaction {
         val channel = key.takeIf { it.startsWith("thread:") }?.substringAfter(':')?.substringBefore(':')
-        if (channel != null && channel != "list" && !dao.joined(channel)) return@withTransaction
-        dao.removeExtra(key)
+        // Best-effort cache entries may be dropped. A draft must report a failed write
+        // to the editor, which keeps the unsaved text alive during an account switch.
+        if (channel != null && channel != "list" && !dao.joined(channel)) {
+            check(":draft:" !in key)
+            return@withTransaction
+        }
         // Split bytes, not UTF-16 characters. A large thread must fit even on old CursorWindow sizes.
         val bytes = data.toByteArray()
+        check(bytes.size <= 4 * 1024 * 1024 || ":draft:" !in key)
+        dao.removeExtra(key)
         if (bytes.size > 4 * 1024 * 1024) return@withTransaction
         val block = 256 * 1024
         for (i in 0 until bytes.size.coerceAtLeast(1) step block) {

@@ -62,7 +62,7 @@ internal class TodoController(
 internal fun rememberTodos(reader: ChatController, self: String): TodoController? {
     if (self.isBlank()) return null
     val open = reader.features?.openTodos ?: return null
-    val context = LocalContext.current.applicationContext
+    val context = currentAccountContext()
     val controller by key(reader, self) {
         produceState<TodoController?>(null) {
             value = withContext(Dispatchers.IO) { runCatching { open(self) }.getOrNull() }
@@ -108,7 +108,7 @@ internal fun TodoHost(directory: Directory) {
             }
         }
     }
-    val context = LocalContext.current
+    val context = currentAccountContext()
     val ui = LocalStrings.current
     val scope = rememberCoroutineScope()
     val disabled = ui.channelText("Уведомления о задачах отключены", "To-do notifications are off")

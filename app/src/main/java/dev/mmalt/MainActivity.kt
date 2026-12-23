@@ -9,15 +9,25 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabsClient
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val shares by viewModels<SharedContentInbox>()
@@ -42,7 +52,8 @@ class MainActivity : ComponentActivity() {
             initializer {
                 LoginViewModel(
                     createSavedStateHandle(), SessionStore(applicationContext),
-                    { Mattermost(it.origin).verify(it.token) }, PhoneChats(applicationContext),
+                    { Mattermost(it.origin).verify(it.token, it::identify) }, PhoneChats(applicationContext),
+                    accounts = AccountStore(applicationContext),
                 )
             }
         }
@@ -67,24 +78,59 @@ class MainActivity : ComponentActivity() {
             AppLanguageProvider(themes) {
                 val phase by login.phase.collectAsStateWithLifecycle()
                 val reader = login.reader
-                if (phase == LoginPhase.SignedIn && reader != null) {
+                if (phase == LoginPhase.SignedIn && reader != null) key(login.accountKey) {
+                    val account = remember { applicationContext.forAccount(login.accountKey) }
+                    val destination = rememberSaveable { mutableStateOf<String?>(null) }
+                    val reminder = rememberSaveable { mutableStateOf<String?>(null) }
+                    val editors = remember(reader) { mutableIntStateOf(0) }
+                    val tap = notice.value
+                    val todo = todoTap.value
+                    LaunchedEffect(tap, todo, reader) {
+                        if (login.draftSaveFailed || tap == null && todo == null) return@LaunchedEffect
+                        var target: String?
+                        do {
+                            snapshotFlow { editors.intValue }.first { it == 0 }
+                            target = withContext(Dispatchers.IO) { notificationAccount(account, tap, todo) }
+                        } while (editors.intValue > 0)
+                        if (reader !== login.reader || tap != notice.value || todo != todoTap.value) return@LaunchedEffect
+                        if (target != null && target != account.accountKey) {
+                            login.switchAccount(target)
+                        } else {
+                            notice.value = null
+                            todoTap.value = null
+                            if (target != null) {
+                                destination.value = tap
+                                reminder.value = todo
+                            }
+                        }
+                    }
                     LifecycleStartEffect(reader) {
-                        BackgroundChecks.foreground(applicationContext, true)
+                        BackgroundChecks.foreground(account, true)
                         reader.resume()
                         onStopOrDispose {
-                            BackgroundChecks.foreground(applicationContext, false)
+                            BackgroundChecks.foreground(account, false)
                             reader.pause()
                         }
                     }
                     val state by reader.state.collectAsStateWithLifecycle()
-                    CompositionLocalProvider(LocalSharedContent provides shares, LocalNoticeTap provides notice,
-                        LocalTodoTap provides todoTap) {
+                    LaunchedEffect(reader, state.directory.selfId, state.directory.username) {
+                        if (reader === login.reader) login.identify(state.directory)
+                    }
+                    val inbox = if (shares.account == null && editors.intValue > 0) null else shareForAccount(login, shares)
+                    ConfirmAccountChange(login) {
+                        notice.value = null
+                        todoTap.value = null
+                        if (shares.account != null && shares.account != login.accountKey) shares.clearPending()
+                    }
+                    CompositionLocalProvider(LocalSharedContent provides inbox, LocalNoticeTap provides destination,
+                        LocalNoticeEditors provides editors,
+                        LocalTodoTap provides reminder, LocalAccountContext provides account, LocalAccounts provides login) {
                         AppSupport(reader) {
                             ReaderScreen(reader, state) { shares.clearPending(); login.signOut() }
                         }
                     }
                 } else {
-                    LoginScreen(phase, ::openBrowser, login::retry, login::signOut, login::cancel, login.address)
+                    LoginRoute(login, phase, ::openBrowser)
                 }
             }
         }
@@ -95,8 +141,8 @@ class MainActivity : ComponentActivity() {
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) login.reader?.trimMemory()
     }
 
-    private fun openBrowser(address: String) {
-        if (!login.begin(address)) return
+    private fun openBrowser(address: String, method: BrowserLogin) {
+        if (!login.begin(address, method)) return
         try {
             // A regular Custom Tab would require a global deep-link handler. Do not fall back to it.
             if (!CustomTabsClient.isAuthTabSupported(this, CHROME)) {
@@ -105,7 +151,7 @@ class MainActivity : ComponentActivity() {
             }
             val tab = AuthTabIntent.Builder().build()
             tab.intent.setPackage(CHROME)
-            tab.launch(authTab, LOGIN_URL.toUri(), REDIRECT_SCHEME)
+            tab.launch(authTab, browserLoginUrl(login.address, method).toUri(), REDIRECT_SCHEME)
         } catch (_: ActivityNotFoundException) {
             login.browserResult(null, LoginPhase.BrowserUnavailable)
         } catch (_: SecurityException) {
@@ -116,4 +162,14 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val CHROME = "com.android.chrome"
     }
+}
+
+@Composable
+internal fun LoginRoute(login: LoginViewModel, phase: LoginPhase, openBrowser: (String, BrowserLogin) -> Unit) {
+    LoginScreen(
+        phase, openBrowser, login::retry, login::signOut, login::cancel, login.address,
+        methods = login.methods, issue = login.issue, mfaRequired = login.mfaRequired,
+        onDiscover = login::discover, onPassword = login::password, onChangeServer = login::changeServer,
+        onReturn = if (login.adding) login::returnToAccount else null,
+    )
 }

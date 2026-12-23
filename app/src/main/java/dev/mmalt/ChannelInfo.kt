@@ -1,6 +1,5 @@
 package dev.mmalt
 
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -53,7 +52,7 @@ private fun JSONObject.channelBookmark(channel: String): ChannelBookmark? {
         "link" -> {
             val raw = label("link_url")
             val target = if (raw.startsWith('/') && !raw.startsWith("//")) {
-                (SERVER + raw).takeIf { it.toHttpUrlOrNull()?.chatLink() != null } ?: return null
+                siteLink(raw)?.takeIf { it.chatLink() != null }?.toString() ?: return null
             } else raw
             if (!channelTarget.matches(target) && safeUrl(target) == null) return null
             ChannelBookmark(id, title.ifBlank { target }, linkUrl = target, emoji = emoji)

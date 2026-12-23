@@ -308,6 +308,7 @@ internal fun EditPostDialog(editor: PostEditor, directory: Directory) {
         LaunchedEffect(edit.post.id) { editor.close() }
         return
     }
+    HoldNoticeWhileEditing()
     val loading = edit.original == null
     val saving = edit.busy && !loading
     val reader = editor.attachments

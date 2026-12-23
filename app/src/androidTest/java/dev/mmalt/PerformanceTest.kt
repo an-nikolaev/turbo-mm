@@ -39,7 +39,8 @@ class PerformanceTest {
         val linked = ChatPost("p".repeat(26), "room1", "peer", "Latest **design** with the new icon.", now)
         val previews = if (links) PostPreviews { flowOf(PostPreview(linked, "Alex")) } else null
         val sidebar = SidebarState(badges = channels.mapIndexed { i, channel ->
-            channel.id to ChatBadge((i % 6).toLong(), muted = i % 7 == 0)
+            // The two benchmark targets must stay above the muted group.
+            channel.id to ChatBadge((i % 6).toLong(), muted = i % 7 == 3)
         }.toMap())
         val chats = channels.take(2).associate { channel ->
             val posts = List(150) { i ->

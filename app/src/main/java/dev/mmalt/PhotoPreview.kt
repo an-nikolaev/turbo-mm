@@ -49,9 +49,10 @@ internal fun rememberPhotoPreview(
     enabled: Boolean, remaining: Int, add: (List<Uri>) -> Boolean,
 ): (List<Uri>) -> Boolean {
     var selected by retain { mutableStateOf<PhotoSelection?>(null) }
-    val context = LocalContext.current.applicationContext
+    val context = currentAccountContext().applicationContext
     selected?.let { session ->
         key(session) {
+            HoldNoticeWhileEditing()
             // Only private copies from the keyboard can pass deleteEditedPhoto's ownership check.
             RetainedEffect(session) {
                 onRetire {
@@ -76,7 +77,7 @@ internal fun rememberPhotoPreview(
 
 @Composable
 private fun PhotoPreview(session: PhotoSelection, enabled: Boolean, add: (List<Uri>) -> Boolean, close: () -> Unit) {
-    val context = LocalContext.current.applicationContext
+    val context = currentAccountContext().applicationContext
     val ui = LocalStrings.current
     val scope = rememberCoroutineScope()
     val photos = session.photos

@@ -80,7 +80,7 @@ internal fun safeUrl(value: String): HttpUrl? {
 private fun MarkdownSpan.withDestination(value: String): MarkdownSpan {
     if (channelTarget.matches(value)) return copy(chatLink = ChatLink.Channel(value.drop(1).lowercase()))
     val relative = value.startsWith('/') && !value.startsWith("//")
-    val url = safeUrl(if (relative) SERVER + value else value) ?: return this
+    val url = siteLink(value) ?: return this
     val internal = url.chatLink()
     return when {
         internal != null -> copy(chatLink = internal)

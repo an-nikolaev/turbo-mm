@@ -15,7 +15,6 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.InterceptPlatformTextInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import kotlinx.coroutines.*
 
@@ -56,7 +55,7 @@ internal fun Context.pasteImage(ui: UiStrings, add: (List<Uri>) -> Boolean) {
 internal fun PhotoInput(
     enabled: Boolean, remaining: Int, showPreview: (List<Uri>) -> Boolean, field: @Composable (Modifier) -> Unit,
 ) {
-    val context = LocalContext.current
+    val context = currentAccountContext()
     val ui = LocalStrings.current
     val scope = rememberCoroutineScope()
     val preview by rememberUpdatedState(showPreview)

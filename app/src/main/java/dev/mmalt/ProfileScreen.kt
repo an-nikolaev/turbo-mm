@@ -38,6 +38,7 @@ internal fun ProfileScreen(directory: Directory, onSignOut: () -> Unit) {
                         ProfileIdentity(directory, null, null)
                     }
                     HorizontalDivider()
+                    AccountOption()
                     val update = LocalUpdates.current?.available
                     val label = if (update == null) ui.settingsTitle else
                         ui.settingsTitle + " · " + ui.channelText("обновление $update", "update $update")

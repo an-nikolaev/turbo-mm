@@ -2,5 +2,7 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="view" path="opened-attachments/" />
     <cache-path name="photo-edits" path="photo-edits/" />
+    <cache-path name="account-view" path="account-opened-attachments/" />
+    <cache-path name="account-photo-edits" path="account-photo-edits/" />
     <cache-path name="updates" path="updates/" />
 </paths>

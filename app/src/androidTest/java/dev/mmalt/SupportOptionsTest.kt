@@ -86,12 +86,58 @@ class SupportOptionsTest {
         }
         compose.onNodeWithTag("whats-new").performScrollTo().performClick()
         compose.onNodeWithTag("whats-new-dialog").assertIsDisplayed()
+        compose.onNode(hasText(BuildConfig.VERSION_NAME) and hasAnyAncestor(hasTestTag("whats-new-dialog")))
+            .assertIsDisplayed()
         compose.onNodeWithText(UiStrings.English.close).performClick()
         compose.onNodeWithTag("auto-update-check").performScrollTo().assertIsOff().performClick().assertIsOn()
         compose.onNodeWithTag("diagnostics").performScrollTo().performClick()
         compose.onNodeWithTag("diagnostic-preview").assertTextContains("Turbo MM", substring = true)
             .assert(!hasText("hidden-", substring = true))
         prefs.edit().clear().apply()
+    }
+
+    @Test fun diagnosticSnapshotUsesOnlyCountersFlagsAndFixedStates() {
+        val room = ChatChannel("private-channel", ChannelKind.Public, "private-title", 123, teamName = "private-team")
+        val state = ChatState(
+            directory = Directory(listOf(room), "private-person", names = mapOf("private-person" to "private-name")),
+            timeline = Timeline(listOf(ChatPost("private-post", room.id, "private-person",
+                "https://private.example.org/chat?token=private-token", 123))),
+            pendingReads = mapOf(room.id to ChatBadge(10)),
+            failedReads = setOf(room.id),
+            timelineSync = SyncState(issue = SyncIssue.Offline),
+        )
+        val report = supportReport(context, state)
+        assertFalse(report.contains("private"))
+        assertTrue(report.contains("Sync directory=busy, timeline=Offline"))
+        assertTrue(report.contains("Read receipts pending=1, failed=1"))
+        assertEquals(9, report.lines().size)
+        val withoutChat = supportReport(context, null)
+        assertFalse(withoutChat.contains("Read receipts"))
+        assertEquals(6, withoutChat.lines().size)
+    }
+
+    @Test fun diagnosticsFollowAccountWithoutExposingItsKeyOrUnexpectedResultText() {
+        val one = context.forAccount(UUID.randomUUID().toString())
+        val two = context.forAccount(UUID.randomUUID().toString())
+        var active by mutableStateOf(one)
+        try {
+            BackgroundChecks.prefs(one).edit().putString("result", CheckResult.Quiet.name).apply()
+            BackgroundChecks.prefs(two).edit().putString("result", "private-server-error").apply()
+            compose.setContent {
+                CompositionLocalProvider(LocalAccountContext provides active) {
+                    MaterialTheme { DiagnosticDialog {} }
+                }
+            }
+            val report = compose.onNodeWithTag("diagnostic-preview")
+            report.assertTextContains("last=Quiet", substring = true)
+                .assert(!hasText(one.accountKey, substring = true))
+            compose.runOnIdle { active = two }
+            report.assertTextContains("last=-", substring = true)
+                .assert(!hasText("private-", substring = true))
+                .assert(!hasText(two.accountKey, substring = true))
+        } finally {
+            listOf(one, two).forEach { BackgroundChecks.prefs(it).edit().clear().apply() }
+        }
     }
 
     @Test fun threadMenuUnfollowsAndMarksTheSelectedRowWithoutOpeningIt() {

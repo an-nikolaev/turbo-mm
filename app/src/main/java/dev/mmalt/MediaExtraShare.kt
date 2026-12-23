@@ -30,15 +30,23 @@ internal class SharedContent(val text: String, val files: List<Uri>)
 // A fresh instance per intent invalidates a previous confirmation, even when the data is identical.
 // Do not put the payload, temporary URI grants or destination into savedInstanceState.
 internal class SharedContentInbox : ViewModel() {
+    var account by mutableStateOf<String?>(null)
+        private set
     var pending by mutableStateOf<SharedContent?>(null)
         private set
 
     fun receive(intent: Intent) {
         if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
+        account = null
         pending = parseSharedContent(intent)
     }
 
-    fun clearPending() { pending = null }
+    fun select(key: String) { if (pending != null) account = key }
+
+    fun clearPending() {
+        pending = null
+        account = null
+    }
 }
 
 private val providerAuthority = Regex("[a-zA-Z0-9_.-]+")

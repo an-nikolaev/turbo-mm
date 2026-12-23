@@ -7,16 +7,45 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LiveEventsTest {
+    @Test fun reconnectUsesTheSessionPathEvenAfterAnotherServerIsSelected() = runBlocking {
+        val previous = SERVER
+        val site = "https://chat.example.invalid/Org/chat"
+        val captured = CompletableDeferred<Request>()
+        val client = Mattermost(site).client.newBuilder().addInterceptor { chain ->
+            captured.complete(chain.request())
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(401).message("Synthetic").body("".toResponseBody()).build()
+        }.build()
+        try {
+            useServer(site)
+            val socket = liveEvents(client, "fake")
+            useServer("https://chat.example.invalid/Org/other")
+            assertEquals(LiveEvent.Expired, withTimeout(5000) { socket.first() })
+            val request = captured.await()
+            assertEquals("$site/api/v4/websocket", request.url.toString())
+            assertEquals("Bearer fake", request.header("Authorization"))
+        } finally {
+            useServer(previous)
+        }
+    }
+
     @Test fun healthySocketChecksLessOftenButReactionsStillUpdateAnOpenChat() = runTest {
         val db = TestChats()
         val stream = MutableSharedFlow<LiveEvent>(extraBufferCapacity = 8)

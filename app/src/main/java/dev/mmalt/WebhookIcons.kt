@@ -21,10 +21,10 @@ internal data class WebhookPolicy(val overrides: Boolean, val proxy: Boolean) {
         // Unwrap a URL that Mattermost has already rewritten. Never send the
         // wrapper's query parameters to the browser or forward nested proxies.
         private fun HttpUrl.externalTarget(origin: HttpUrl): HttpUrl? {
-            if (!belongsTo(origin)) return this
-            if (encodedPath != "/api/v4/image") return null
+            if (!sameEndpoint(origin)) return this
+            if (sitePath(origin) != "/api/v4/image") return null
             val raw = queryParameter("url") ?: return null
-            return imageUrl(raw)?.takeUnless { it.belongsTo(origin) }
+            return imageUrl(raw)?.takeUnless { it.sameEndpoint(origin) }
         }
 
         fun externalPicture(raw: String, origin: HttpUrl) = imageUrl(raw)?.externalTarget(origin)
@@ -39,8 +39,8 @@ internal data class WebhookPolicy(val overrides: Boolean, val proxy: Boolean) {
     // the image-proxy setting, regardless of whether the sender was a webhook.
     fun cardRequest(raw: String, origin: HttpUrl): IconRequest? {
         val url = imageUrl(raw) ?: return null
-        if (url.belongsTo(origin)) {
-            val path = url.encodedPath
+        val path = url.sitePath(origin)
+        if (path != null) {
             if (apiImage.matches(path)) {
                 val stripped = url.newBuilder().query(null).build()
                 return IconRequest(stripped, true)
@@ -51,7 +51,7 @@ internal data class WebhookPolicy(val overrides: Boolean, val proxy: Boolean) {
     }
 
     private fun proxied(url: HttpUrl, origin: HttpUrl) = IconRequest(
-        origin.newBuilder().encodedPath("/api/v4/image").addQueryParameter("url", url.toString()).build(),
+        origin.newBuilder().addPathSegments("api/v4/image").addQueryParameter("url", url.toString()).build(),
         authenticated = true,
     )
 }

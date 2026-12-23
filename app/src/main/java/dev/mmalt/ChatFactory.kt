@@ -34,14 +34,14 @@ internal class ReaderFeatures(
     val openTodos: ((String) -> TodoController)? = null,
 )
 
-// Single-account cache. Close all jobs first, then remove the database on logout, 401 or new login.
+// One database per account. A switch closes it, only logout or expiry removes it.
 internal class PhoneChats(
     private val context: Context,
 ) : ChatFactory {
     override fun open(account: ServerSession, scope: CoroutineScope, expire: () -> Unit): ChatController {
         val token = account.token
         val server = Mattermost(account.origin)
-        val database = ChatDatabase.open(context, DATABASE)
+        val database = ChatDatabase.open(context, context.accountDatabase)
         val cache = RoomChatCache(database)
         val http = server.authenticated(token)
         val receipts = server.receipts(token)
@@ -99,15 +99,16 @@ internal class PhoneChats(
     override fun clear() {
         TodoReminders.clear(context)
         BackgroundChecks.disable(context)
+        clearFiles()
+    }
+
+    fun clearFiles() {
         try {
-            if (context.getDatabasePath(DATABASE).exists()) check(context.deleteDatabase(DATABASE))
+            val name = context.accountDatabase
+            if (context.getDatabasePath(name).exists()) check(context.deleteDatabase(name))
         } finally {
             ChatMedia.clear(context)
             AttachmentReader.clear(context)
         }
-    }
-
-    private companion object {
-        const val DATABASE = "chats.db"
     }
 }

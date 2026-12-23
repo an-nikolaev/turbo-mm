@@ -140,7 +140,7 @@ internal class UiStrings private constructor(val locale: Locale) {
 
     val signIn = pick("Войти через SSO (SAML)", "Sign in with SSO (SAML)")
     val serverAddress = pick("Адрес сервера Mattermost", "Mattermost server URL")
-    val invalidAddress = pick("Нужен HTTPS-адрес без пути, логина и пароля", "Use an HTTPS address without a path or credentials")
+    val invalidAddress = pick("Нужен HTTPS-адрес без логина и пароля", "Use an HTTPS address without credentials")
     val browserPrompt = pick("Страница входа откроется в браузере", "The sign-in page will open in your browser")
     val browserContinue = pick("Завершите вход в браузере", "Complete sign-in in your browser")
     val checkingSession = pick("Проверяем сеанс…", "Checking your session…")

@@ -453,6 +453,10 @@ internal class ChatController(
         current = ChatState()
     }
 
+    fun onClosed(block: () -> Unit) {
+        session.invokeOnCompletion { block() }
+    }
+
     fun refresh() {
         val channel = current.selected
         if (current.readFailed) current = current.copy(readFailed = false)

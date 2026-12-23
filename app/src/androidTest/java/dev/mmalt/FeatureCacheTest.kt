@@ -109,6 +109,14 @@ class FeatureCacheTest {
         assertTrue(cache.searchLocal("saved", owner).posts.isEmpty())
     }
 
+    @Test fun oversizedDraftFailsWithoutErasingLastSavedText() = runBlocking {
+        val key = MessageTarget(chat.id).key
+        cache.write(key, "previous")
+        val rejected = runCatching { cache.write(key, "я".repeat(2 * 1024 * 1024 + 1)) }
+        assertTrue(rejected.exceptionOrNull() is IllegalStateException)
+        assertEquals("previous", cache.read(key))
+    }
+
     @Test fun draftIndexReadsMultipartAndLegacyDraftsButNeverOtherThreadCaches() = runBlocking {
         val channel = MessageTarget(chat.id)
         val thread = MessageTarget(chat.id, post.id)

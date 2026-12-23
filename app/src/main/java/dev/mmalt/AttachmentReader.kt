@@ -336,13 +336,13 @@ internal class AttachmentReader(
     }
 
     companion object {
-        private fun directory(context: Context) = File(context.cacheDir, "opened-attachments")
-        private fun partials(context: Context) = File(context.cacheDir, "incomplete-attachments")
+        private fun directory(context: Context) = context.accountCache("opened-attachments")
+        private fun partials(context: Context) = context.accountCache("incomplete-attachments")
         fun clearPartials(context: Context) = AttachmentPart.trim(partials(context), clear = true)
         fun clear(context: Context) {
             directory(context).deleteRecursively()
             partials(context).deleteRecursively()
-            File(context.cacheDir, "photo-edits").deleteRecursively()
+            context.accountCache("photo-edits").deleteRecursively()
         }
     }
 }

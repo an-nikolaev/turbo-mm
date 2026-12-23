@@ -25,20 +25,48 @@ import kotlin.coroutines.resumeWithException
 
 // One signed-in account. The transport separately pins every client to its own session.
 @Volatile private var currentOrigin = "https://chat.example.invalid".toHttpUrl()
-internal val SERVER get() = currentOrigin.toString().removeSuffix("/")
+internal val HttpUrl.siteUrl get() = toString().removeSuffix("/")
+internal val SERVER get() = currentOrigin.siteUrl
 internal val serverOrigin get() = currentOrigin
 internal const val REDIRECT_SCHEME = "mmauth"
-internal val LOGIN_URL get() = "$SERVER/login/sso/saml?action=mobile&redirect_to=$REDIRECT_SCHEME%3A%2F%2Fcallback"
+internal enum class BrowserLogin { Saml, OpenId }
+
+internal fun browserLoginUrl(origin: String, method: BrowserLogin): String {
+    require(parseOrigin(origin) == origin)
+    val callback = "redirect_to=$REDIRECT_SCHEME%3A%2F%2Fcallback"
+    return when (method) {
+        BrowserLogin.Saml -> "$origin/login/sso/saml?action=mobile&$callback"
+        BrowserLogin.OpenId -> "$origin/oauth/openid/mobile_login?$callback"
+    }
+}
+
+private val siteSegment = Regex("[a-zA-Z0-9._~-]+")
 
 internal fun parseOrigin(input: String): String? {
     val text = input.trim()
     if (text.isEmpty() || text.any { it.isWhitespace() || it.isISOControl() || it in "@?#%\\" }) return null
     val absolute = if (text.startsWith("https://", true)) text else "https://$text"
-    val authority = absolute.substring(8).removeSuffix("/")
-    if (authority.isEmpty() || '/' in authority || authority.endsWith(':')) return null
+    // Check the raw path first. HttpUrl would silently resolve /../ or /./ into a different site.
+    val segments = absolute.substring(8).removeSuffix("/").split('/')
+    val authority = segments.first()
+    if (authority.isEmpty() || authority.endsWith(':')) return null
+    if (segments.drop(1).any { it == "." || it == ".." || !siteSegment.matches(it) }) return null
     val url = absolute.toHttpUrlOrNull() ?: return null
-    if (!url.isHttps || url.encodedPath != "/" || url.username.isNotEmpty() || url.password.isNotEmpty()) return null
-    return url.toString().removeSuffix("/")
+    if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty()) return null
+    return url.siteUrl
+}
+
+internal enum class AddressIssue { Insecure, ExtraPath, Invalid }
+
+private val explicitScheme = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
+
+internal fun addressIssue(input: String): AddressIssue? {
+    val text = input.trim()
+    if (text.isEmpty() || parseOrigin(text) != null) return null
+    if (!text.startsWith("https://", true) && explicitScheme.containsMatchIn(text)) return AddressIssue.Insecure
+    val rest = if (text.startsWith("https://", true)) text.substring(8) else text
+    val host = rest.takeWhile { it !in "/?#" }
+    return if (host != rest && parseOrigin(host) != null) AddressIssue.ExtraPath else AddressIssue.Invalid
 }
 
 internal fun useServer(origin: String) {
@@ -46,11 +74,22 @@ internal fun useServer(origin: String) {
     currentOrigin = origin.toHttpUrl()
 }
 
-internal fun HttpUrl.belongsTo(origin: HttpUrl): Boolean =
+internal fun HttpUrl.sameEndpoint(origin: HttpUrl): Boolean =
     scheme == origin.scheme && host == origin.host && port == origin.port && username.isEmpty() && password.isEmpty()
 
+// Paths are case-sensitive. A session at /chat must never reach /chat2, even on the same host.
+internal fun HttpUrl.sitePath(origin: HttpUrl): String? {
+    if (!sameEndpoint(origin)) return null
+    val base = origin.encodedPath.removeSuffix("/")
+    if (base.isEmpty()) return encodedPath
+    if (encodedPath == base) return "/"
+    return if (encodedPath.startsWith("$base/")) encodedPath.substring(base.length) else null
+}
+
+internal fun HttpUrl.belongsTo(origin: HttpUrl) = sitePath(origin) != null
+
 // Only parse the result delivered to the initiating Auth Tab, never an incoming VIEW intent.
-// The direct SAML callback contains credentials. Keep the URI out of logs and saved state.
+// The direct SSO callback contains credentials. Keep the URI out of logs and saved state.
 internal fun sessionToken(callback: String, origin: String = SERVER): String? {
     val uri = try {
         URI(callback)
@@ -88,7 +127,10 @@ internal class Mattermost(origin: String) {
         OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val request = chain.request()
-                if (!request.url.belongsTo(pinned)) throw IOException("Wrong session origin")
+                val path = request.url.sitePath(pinned) ?: throw IOException("Wrong session origin")
+                if (request.header("Authorization") != null && !path.startsWith("/api/v4/")) {
+                    throw IOException("Wrong session origin")
+                }
                 chain.proceed(request)
             }
             .followRedirects(false)
@@ -105,13 +147,13 @@ internal class Mattermost(origin: String) {
             .build()
     }
 
-    internal fun clientFor(request: Request): OkHttpClient = when (request.url.encodedPath) {
+    internal fun clientFor(request: Request): OkHttpClient = when (request.url.sitePath(pinned)) {
         "/api/v4/posts/search", "/api/v4/files/search" -> if (request.method == "POST") searchClient else client
         else -> client
     }
 
-    suspend fun verify(token: String): Verification = try {
-        checkUserResponse(200, authenticated(token).request("/users/me", null))
+    suspend fun verify(token: String, onIdentity: (String, String) -> Unit = { _, _ -> }): Verification = try {
+        checkUserResponse(200, authenticated(token).request("/users/me", null), onIdentity)
     } catch (e: ChatHttpException) {
         checkUserResponse(e.status, "")
     } catch (_: IOException) {
@@ -134,7 +176,7 @@ internal class Mattermost(origin: String) {
     fun authenticated(token: String) = ChatHttp { path, body ->
         require(path.startsWith('/') && (body == null || path in setOf("/users/ids", "/posts/search", "/posts/ids")))
         val request = Request.Builder()
-            .url("$SERVER/api/v4$path")
+            .url("${pinned.siteUrl}/api/v4$path")
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/json")
             .header("Cache-Control", "no-store")
@@ -157,7 +199,7 @@ internal class Mattermost(origin: String) {
                 try {
                     pending.resume(response.use {
                         val created = it.code == 201 && (request.method == "POST" ||
-                            request.url.encodedPath.startsWith("/api/v4/posts/schedule/"))
+                            request.url.sitePath(pinned)?.startsWith("/api/v4/posts/schedule/") == true)
                         if (it.code != 200 && !created && it.code != 204) {
                             throw ChatHttpException(it.code)
                         }
@@ -180,12 +222,13 @@ internal class AccountApi(private val token: String, private val execute: suspen
 
     private suspend fun call(method: String, path: String, body: RequestBody? = null): String {
         require(path.startsWith('/') && !path.startsWith("//"))
-        val request = Request.Builder().url("$SERVER/api/v4$path")
+        val site = serverOrigin
+        val request = Request.Builder().url("${site.siteUrl}/api/v4$path")
             .header("Authorization", "Bearer $token").header("Accept", "application/json")
             .header("Cache-Control", "no-store")
             .method(method, body)
             .build()
-        require(request.url.encodedPath.startsWith("/api/v4/"))
+        require(request.url.sitePath(site)?.startsWith("/api/v4/") == true)
         return execute(request)
     }
 
@@ -200,18 +243,21 @@ internal class AccountApi(private val token: String, private val execute: suspen
 
 internal class ChatHttpException(val status: Int) : IOException("HTTP $status")
 
-internal fun checkUserResponse(status: Int, body: String): Verification {
+internal fun checkUserResponse(
+    status: Int,
+    body: String,
+    onIdentity: (String, String) -> Unit = { _, _ -> },
+): Verification {
     if (status == 401) return Verification.Expired
     if (status != 200) return Verification.Unavailable
     // A captive network can return HTTP 200 and a login page instead of a Mattermost user.
-    val id = try {
-        JSONObject(body).opt("id") as? String
+    val user = try {
+        JSONObject(body)
     } catch (_: JSONException) {
-        null
+        return Verification.Unavailable
     }
-    return if (id != null && id.matches(Regex("[a-z0-9]{26}"))) {
-        Verification.Accepted
-    } else {
-        Verification.Unavailable
-    }
+    val id = user.opt("id") as? String ?: return Verification.Unavailable
+    if (!id.matches(Regex("[a-z0-9]{26}"))) return Verification.Unavailable
+    onIdentity(id, (user.opt("username") as? String).orEmpty())
+    return Verification.Accepted
 }

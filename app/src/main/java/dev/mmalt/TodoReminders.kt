@@ -16,6 +16,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
+private fun reminderCategory(key: String) = if (key == FIRST_ACCOUNT) null else "dev.mmalt.todo.$key"
+
 internal object TodoReminders {
     private const val CHANNEL = "todo-reminders"
     private const val TAP = "dev.mmalt.OPEN_TODO"
@@ -24,6 +26,15 @@ internal object TodoReminders {
     private fun prefs(context: Context) = context.getSharedPreferences("todos", Context.MODE_PRIVATE)
     private fun SharedPreferences.rows(): List<Todo> = all.mapNotNull { (id, data) ->
         if (id.startsWith("post:") && data is String) Todo.decode(id.removePrefix("post:"), data) else null
+    }
+
+    // Called only when AccountStore matched the same verified user on the same server.
+    @Synchronized
+    fun rebind(context: Context, session: ServerSession) {
+        val store = prefs(context)
+        if (session.userId.isNotBlank() && store.getString("self", null) == session.userId) {
+            store.edit().putString("owner", session.backgroundOwner()).apply()
+        }
     }
 
     // Called on IO. All access, including a late alarm, is bound to this particular login.
@@ -66,8 +77,9 @@ internal object TodoReminders {
     }
 
     @Synchronized
-    fun clear(context: Context) {
+    fun clear(context: Context, expectedOwner: String? = null) {
         val store = prefs(context)
+        if (expectedOwner != null && store.getString("owner", null) != expectedOwner) return
         if (store.all.isEmpty()) return
         val rows = store.rows()
         store.edit().clear().apply()
@@ -79,9 +91,11 @@ internal object TodoReminders {
     }
 
     private fun alarm(context: Context) = PendingIntent.getBroadcast(context, ID,
-        Intent(context, TodoReceiver::class.java), PendingIntent.FLAG_IMMUTABLE)
+        Intent(context, TodoReceiver::class.java).apply {
+            reminderCategory(context.accountKey)?.let { addCategory(it) }
+        }, PendingIntent.FLAG_IMMUTABLE)
 
-    // A single inexact alarm for the earliest pending reminder. No exact alarm permission,
+    // A single inexact alarm per account for its earliest pending reminder. No exact alarm permission,
     // no periodic polling. On wake, handle all due items before requesting the next wake-up.
     private fun schedule(context: Context, store: SharedPreferences) {
         val manager = context.getSystemService(AlarmManager::class.java) ?: return
@@ -106,8 +120,21 @@ internal object TodoReminders {
         val store = prefs(context)
         val owner = store.getString("owner", null) ?: return
         if (store.all.keys.none { it.startsWith("post:") }) return
-        val current = runCatching { SessionStore(context).load()?.backgroundOwner() }.getOrNull()
+        val current = runCatching {
+            AccountStore(context).session(context.accountKey).load()?.backgroundOwner()
+        }.getOrNull()
         if (current == owner) schedule(context, store)
+    }
+
+    @Synchronized
+    internal fun acceptsTap(context: Context, key: String): Boolean {
+        val store = prefs(context)
+        if (store.getString("sent:$key", null) != "new") return false
+        val owner = store.getString("owner", null) ?: return false
+        return runCatching {
+            AccountStore(context).session(context.accountKey).load()?.backgroundOwner() == owner &&
+                store.rows().any { it.key == key && !it.done && it.dueAt > 0 }
+        }.getOrDefault(false)
     }
 
     fun needsPermission(context: Context) = Build.VERSION.SDK_INT >= 33 &&
@@ -148,7 +175,12 @@ class TodoReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                TodoReminders.refresh(context.applicationContext)
+                val app = context.applicationContext
+                for (key in AccountStore(app).keys()) {
+                    // At boot/time change, restore every alarm. Normal wakes belong to one account.
+                    if (intent.action == null && reminderCategory(key) != intent.categories?.singleOrNull()) continue
+                    runCatching { TodoReminders.refresh(app.forAccount(key)) }
+                }
             } finally {
                 pending.finish()
             }

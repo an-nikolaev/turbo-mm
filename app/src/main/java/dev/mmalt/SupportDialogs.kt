@@ -60,6 +60,23 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.54.0")
+                Text(ui.channelText("В настройках можно открыть список проблем на GitHub. Обсуждения публичные. Если нужен отчёт, сначала проверьте его в «Диагностике» и скопируйте вручную.",
+                    "Open public GitHub issues from Settings. To include a report, review it in Diagnostics and copy it manually."))
+                ReleaseHeading("0.53.0")
+                Text(ui.channelText("Фоновые проверки личных сообщений и упоминаний настраиваются отдельно для каждого аккаунта. Уведомление открывает нужный аккаунт.",
+                    "Choose background checks for direct messages and mentions separately for each account. A notification opens the matching account."))
+                ReleaseHeading("0.52.0")
+                Text(ui.channelText("В профиле можно добавить аккаунты с одного или разных серверов и переключаться между ними. Черновики и история хранятся отдельно. Выход действует только на текущий аккаунт.",
+                    "Add accounts on one or more servers and switch from your profile. Each has its own drafts and history. Signing out affects only the current account."))
+                ReleaseHeading("0.51.0")
+                Text(ui.channelText("Можно войти через OpenID Connect, если сервер его предлагает. Если Mattermost находится в подпапке, укажите полный адрес, например https://example.org/chat.",
+                    "Sign in with OpenID Connect when offered by your server. If Mattermost is hosted under a subpath, enter its full address, such as https://example.org/chat."))
+                ReleaseHeading("0.50.0")
+                Text(ui.channelText("Введите адрес Mattermost, чтобы увидеть доступные способы входа. Помимо SSO через SAML теперь можно войти по паролю, если сервер это разрешает.",
+                    "Enter your Mattermost address to see the sign-in options. Alongside SAML SSO, you can now sign in with a password if your server allows it."))
+                Text(ui.channelText("Если нужен одноразовый код, приложение запросит его после пароля. Пароль и код на устройстве не сохраняются.",
+                    "If a one-time code is required, the app asks for it after your password. The app does not save your password or code."))
                 ReleaseHeading("0.49.5")
                 Text(ui.channelText("На Android 10 и новее кнопка «Сохранить» в просмотрщике фото кладёт оригинал в «Загрузки». Если сохранить не удалось, можно выбрать папку.",
                     "On Android 10 and later, Save in the photo viewer puts the original in Downloads. If saving fails, you can choose a folder."))
@@ -217,15 +234,16 @@ internal fun supportReport(context: Context, state: ChatState?): String = buildS
 @Composable
 internal fun DiagnosticDialog(close: () -> Unit) {
     val context = LocalContext.current
+    val account = currentAccountContext()
     val ui = LocalStrings.current
     val snapshot = LocalDiagnostics.current
-    val report = remember { supportReport(context, snapshot()) }
-    var copied by remember { mutableStateOf(false) }
+    val report = remember(account) { supportReport(account, snapshot()) }
+    var copied by remember(account) { mutableStateOf(false) }
     AlertDialog(onDismissRequest = close, title = { Text(ui.diagnosticsTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(ui.channelText("Можно скопировать эти данные для отчёта об ошибке. Они не отправляются автоматически.",
-                    "Copy these details for a bug report. Nothing is sent automatically."))
+                Text(ui.channelText("Проверьте отчёт перед копированием. Он никуда не отправляется. Не добавляйте в публичное обращение адрес сервера, имена, переписку или данные входа.",
+                    "Review this report before copying it. Nothing is sent automatically. Keep server addresses, names, messages and sign-in details out of public issues."))
                 SelectionContainer { Text(report, Modifier.testTag("diagnostic-preview"), style = MaterialTheme.typography.bodyMedium) }
             }
         },

@@ -118,8 +118,7 @@ internal class BotActionReader(
     private fun accepted(target: BotActionTarget, receipt: BotActionReceipt) {
         val location = receipt.location
         if (location.isNotBlank() && location.length <= 4096) {
-            val url = if (location.startsWith('/') && !location.startsWith("//")) SERVER + location else location
-            val link = safeUrl(url)?.takeIf { it.isHttps }
+            val link = siteLink(location)?.takeIf { it.isHttps }
             if (link != null) present(BotPrompt(target, location = link.toString()))
         }
         val id = receipt.trigger

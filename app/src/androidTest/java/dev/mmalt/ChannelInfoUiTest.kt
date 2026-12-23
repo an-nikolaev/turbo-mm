@@ -178,12 +178,14 @@ class ChannelInfoUiTest {
         compose.onNodeWithTag("menu").performClick()
         compose.onNodeWithTag("feedback").assertDoesNotExist()
         compose.onNodeWithTag("settings").performClick()
+        compose.runOnIdle { assertTrue(external.isEmpty()) }
+        compose.onNodeWithTag("github-issues").performScrollTo().assertTextContains("Report an issue on GitHub").performClick()
         compose.onNodeWithTag("feedback").performScrollTo().assertTextContains("Anonymous feedback").performClick()
         compose.onNodeWithTag("settings-back").performClick()
         compose.onNodeWithTag("feedback").assertDoesNotExist()
         compose.runOnIdle {
             assertTrue(opened)
-            assertEquals(listOf("https://forms.gle/663mZwb7DkEoHJBx7"), external)
+            assertEquals(listOf("https://github.com/iBljad/turbo-mm/issues", "https://forms.gle/663mZwb7DkEoHJBx7"), external)
         }
     }
 }

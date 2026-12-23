@@ -27,6 +27,24 @@ class AttachmentTest {
         }.build(), "test-only",
     )
 
+    @Test fun transfersKeepThePathSelectedAtCreation() = runBlocking {
+        val previous = SERVER
+        val site = "https://chat.example.invalid/Org/chat"
+        try {
+            useServer(site)
+            val calls = mutableListOf<String>()
+            val api = transport {
+                calls += it.url.toString()
+                200 to file.toJson().toString()
+            }
+            useServer("https://chat.example.invalid/Org/other")
+            assertEquals(file, api.info(id))
+            assertEquals(listOf("$site/api/v4/files/$id/info"), calls)
+        } finally {
+            useServer(previous)
+        }
+    }
+
     @Test fun metadataIsValidatedAndDisplayNamesAreBounded() {
         assertEquals(file, file.toJson().toAttachment())
         assertNull(file.toJson().put("id", "../etc/passwd").toAttachment())

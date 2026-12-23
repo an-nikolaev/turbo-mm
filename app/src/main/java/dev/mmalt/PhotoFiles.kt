@@ -226,7 +226,7 @@ private class PhotoOutput(private val context: Context) {
     fun copyOriginal(input: PhotoInput) = save(input.extension) { it.write(input.bytes, 0, input.length) }
 
     fun save(extension: String, encode: (OutputStream) -> Unit): Uri {
-        val directory = File(context.cacheDir, CACHE_PATH)
+        val directory = context.accountCache(CACHE_PATH)
         if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) throw IOException("No photo cache")
         val file = File(directory, "photo-${UUID.randomUUID()}.$extension")
         if (!file.createNewFile()) throw IOException("Cannot create photo")
@@ -284,13 +284,14 @@ internal suspend fun exportPhoto(context: Context, uri: Uri, edits: PhotoEdits, 
 
 internal fun Context.deleteEditedPhoto(uri: Uri) {
     val name = uri.lastPathSegment ?: return
-    if (!copyName.matches(name) || uri.toString() != "content://$packageName.attachments/$CACHE_PATH/$name") return
-    File(cacheDir, "$CACHE_PATH/$name").delete()
+    if (!copyName.matches(name)) return
+    val file = File(accountCache(CACHE_PATH), name)
+    if (uri == FileProvider.getUriForFile(this, "$packageName.attachments", file)) file.delete()
 }
 
 internal fun Context.trimEditedPhotos() {
     val cutoff = System.currentTimeMillis() - 86_400_000L
-    File(cacheDir, CACHE_PATH).listFiles()?.forEach { file ->
+    accountCache(CACHE_PATH).listFiles()?.forEach { file ->
         if (copyName.matches(file.name) && file.isFile && file.lastModified() < cutoff) file.delete()
     }
 }

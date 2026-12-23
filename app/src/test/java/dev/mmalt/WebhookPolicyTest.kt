@@ -10,6 +10,23 @@ class WebhookPolicyTest {
     private val asset = "${origin}static/images/icon.png"
     private val user = "${origin}api/v4/users/${"u".repeat(26)}/image"
 
+    @Test fun imagesAndProxyAreConfinedToTheServerPath() {
+        val site = "${origin}division/chat".toHttpUrl()
+        val policy = WebhookPolicy(overrides = true, proxy = true)
+        val avatar = "$site/api/v4/users/${"u".repeat(26)}/image"
+        val icon = "$site/static/icon.png"
+        assertEquals(IconRequest(avatar.toHttpUrl(), true), policy.request(avatar, site))
+        assertEquals(IconRequest(icon.toHttpUrl(), false), policy.request(icon, site))
+        val proxy = checkNotNull(policy.cardRequest(external, site))
+        assertEquals("/division/chat/api/v4/image", proxy.url.encodedPath)
+        assertEquals(proxy, policy.cardRequest(proxy.url.toString(), site))
+        assertEquals(external.toHttpUrl(), WebhookPolicy.externalPicture(proxy.url.toString(), site))
+        assertNull(policy.cardRequest(user, site))
+        assertNull(policy.cardRequest(avatar.replace("/chat/", "/chat2/"), site))
+        assertNull(policy.cardRequest(asset, site))
+        assertNull(WebhookPolicy.externalPicture("${origin}api/v4/image?url=$external", site))
+    }
+
     @Test fun honorsClientSettingsAndRestrictsBearerToImageRoutes() {
         val absent = WebhookPolicy.parse("{}")
         assertNull(absent.request(asset, origin))

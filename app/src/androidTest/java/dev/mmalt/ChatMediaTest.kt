@@ -46,7 +46,8 @@ class ChatMediaTest {
         // Synthetic responses only. Never forward a request to a real server.
         val request = chain.request()
         val path = request.url.encodedPath
-        if (request.url.toString() != SERVER + path || request.header("Authorization") != "Bearer fake") {
+        if (request.url.toString() != SERVER + path.removePrefix(serverOrigin.encodedPath.removeSuffix("/")) ||
+            request.header("Authorization") != "Bearer fake") {
             authenticated.set(false)
         }
         paths.add(path)
@@ -61,6 +62,21 @@ class ChatMediaTest {
     @After fun finish() {
         media.close()
         ChatMedia.clear(context)
+    }
+
+    @Test fun avatarsAndPreviewsUseTheConfiguredBasePath() = runBlocking<Unit> {
+        val previous = SERVER
+        try {
+            media.close()
+            useServer("https://chat.example.invalid/org/mm")
+            media = loader()
+            assertNotNull(media.load(id, MediaSize.Avatar))
+            assertNotNull(media.load(id, MediaSize.Preview))
+            assertEquals(listOf("/org/mm/api/v4/users/$id/image", "/org/mm/api/v4/files/$id/preview"), paths.toList())
+            assertTrue(authenticated.get())
+        } finally {
+            useServer(previous)
+        }
     }
 
     @Test fun diskSurvivesReopeningButLogoutClearsIt() = runBlocking<Unit> {

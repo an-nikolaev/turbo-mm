@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -172,6 +173,7 @@ internal class MessageComposer(
         val state = MutableStateFlow(MessageDraft(loading = true))
         private val writes = Mutex()
         var save: Job? = null
+        var localCommit: Job? = null
         var updatedAt = 0L
         var restoreFailed = false
 
@@ -208,6 +210,16 @@ internal class MessageComposer(
             checkNotNull(outbox).enqueue(item)
         }
 
+        // Track local writes without waiting for network delivery during a switch.
+        fun saveBeforeSend() = jobs.async { persist() }.also { localCommit = it }
+
+        // A server response may already be clearing the pending record.
+        suspend fun awaitWrite(): Boolean {
+            if (!writes.isLocked) return false
+            writes.withLock { }
+            return true
+        }
+
         suspend fun persist() = writes.withLock {
             val draft = state.value
             val timestamp = updatedAt
@@ -221,7 +233,7 @@ internal class MessageComposer(
                         .put("priority", draft.priority?.wire)
                         .put("files", JSONArray(draft.files.map { it.toJson() }))
                         .put("pending", draft.pendingId).toString())
-                    // Room can skip a write when membership was revoked or the entry exceeds its size limit.
+                    // A one-shot command must be recoverable before execution.
                     if (draft.pendingId != null && draft.text.isSlashCommand() && draft.scheduledAt == null)
                         check(cache.readDraft(target)?.draft?.pendingId == draft.pendingId)
                 }
@@ -272,7 +284,7 @@ internal class MessageComposer(
             editor.persist()
             val saved = editor.state.value
             !saved.storageError && saved.text == incoming.text && saved.files == incoming.files
-        }.await()
+        }.also { editor.localCommit = it }.await()
     }
 
     fun edit(target: MessageTarget, text: String) {
@@ -345,6 +357,27 @@ internal class MessageComposer(
         editor.save = editor.jobs.launch { editor.persist() }
     }
 
+    // Called on Main before cancelling the old account's session. Disposal may replace a
+    // pending save while Room is working. Wait for local writes only, never for delivery.
+    suspend fun flushForSwitch(): Boolean {
+        for ((target, editor) in editors.toMap()) {
+            val draft = editor.state.value
+            if (draft.storageError && !editor.restoreFailed && !draft.sending &&
+                editor.save?.isActive != true && editor.localCommit?.isActive != true) {
+                // Retry a failed local write, never the send or a failed restore.
+                editor.save = editor.jobs.launch { editor.persist() }
+            } else flush(target)
+        }
+        while (true) {
+            val pending = editors.values.flatMap { listOfNotNull(it.save, it.localCommit) }
+                .filterNot { it.isCompleted }
+            if (pending.isNotEmpty()) pending.joinAll()
+            else if (editors.values.toList().none { it.awaitWrite() }) {
+                return editors.values.none { !it.restoreFailed && it.state.value.storageError }
+            }
+        }
+    }
+
     fun send(target: MessageTarget, confirmRetry: Boolean = false) {
         val editor = editors[target] ?: return
         val draft = editor.state.value
@@ -359,8 +392,9 @@ internal class MessageComposer(
             // one-shot request, so even after process death only an explicit retry can repeat it.
             editor.save?.cancel()
             editor.state.value = draft.copy(sending = true, pendingId = UUID.randomUUID().toString(), issue = null)
+            val commit = editor.saveBeforeSend()
             editor.jobs.launch {
-                editor.persist()
+                commit.await()
                 if (editor.state.value.storageError) {
                     editor.state.value = draft.copy(storageError = true)
                     editor.publish()
@@ -380,8 +414,9 @@ internal class MessageComposer(
         val pending = draft.pendingId ?: UUID.randomUUID().toString()
         editor.save?.cancel()
         editor.state.value = draft.copy(sending = true, pendingId = pending, issue = null)
-        editor.jobs.launch {
-            if (outbox != null && !confirmRetry) {
+        val commit = if (outbox != null && !confirmRetry) null else editor.saveBeforeSend()
+        val sending = editor.jobs.launch {
+            if (commit == null) {
                 // The durable queue and the draft share one Room transaction, including attachments.
                 try {
                     editor.moveToOutbox(Outgoing(pending, target, draft.text, draft.files, System.currentTimeMillis(),
@@ -396,7 +431,7 @@ internal class MessageComposer(
                 return@launch
             }
             // If the process dies mid-request, restore a warning, never a queued send.
-            editor.persist()
+            commit.await()
             val id = try {
                 withContext(io) { sender.send(target, draft.text, pending, draft.fileIds, draft.priority) }
             } catch (e: CancellationException) {
@@ -419,6 +454,7 @@ internal class MessageComposer(
             editor.persist()
             delivered.emit(SentMessage(target, id))
         }
+        if (commit == null) editor.localCommit = sending
     }
 
     fun schedule(target: MessageTarget, reader: ScheduledReader, at: Long) {
@@ -430,8 +466,9 @@ internal class MessageComposer(
         val pending = draft.pendingId ?: UUID.randomUUID().toString().replace("-", "").take(26)
         editor.save?.cancel()
         editor.state.value = draft.copy(sending = true, pendingId = pending, scheduledAt = at, issue = null)
+        val commit = editor.saveBeforeSend()
         editor.jobs.launch {
-            editor.persist()
+            commit.await()
             try {
                 reader.schedule(target, draft, pending, at)
                 editor.state.value = MessageDraft()

@@ -13,6 +13,31 @@ class PostPreviewLinksTest {
 
     @After fun clear() = clearMarkdownCache()
 
+    @Test fun scopedLinksInMarkdownBookmarksAndBotsUseTheServerPathOnce() {
+        val original = SERVER
+        val host = "https://example.invalid"
+        val site = "$host/Org/chat"
+        val text = "$site/team/pl/$a [absolute path](/Org/chat/_redirect/pl/$b) [short path](/pl/$c) $host/pl/$d"
+        try {
+            useServer(site)
+            assertEquals(listOf(a, b, c), postPreviewIds(text, self))
+            for (path in listOf("/team/channels/town-square", "/Org/chat/team/channels/town-square")) {
+                assertEquals(ChatLink.Channel("town-square", "team"), siteLink(path)?.chatLink())
+            }
+            assertNull(siteLink("$host/Org/chat2/channels/other")?.chatLink())
+            assertNull(siteLink("$host/team/pl/$a")?.chatLink())
+            assertNull(siteLink("/../pl/$a"))
+            assertNull(siteLink("//example.invalid/pl/$a"))
+            assertEquals("$site/static/icon.png", webhookIconUrl("/Org/chat/static/icon.png"))
+            assertEquals("$site/static/icon.png", webhookIconUrl("/static/icon.png"))
+            useServer("$host/Org/chat2")
+            assertNull(cachedMarkdown(text))
+            assertEquals(listOf(c), postPreviewIds(text, self))
+        } finally {
+            useServer(original)
+        }
+    }
+
     @Test fun clickableDestinationsOnlyInDisplayOrderWithoutDuplicatesOrSelf() {
         val text = "$SERVER/pl/$self ($SERVER/example/pl/$a). " +
             "[**First** again](/_redirect/pl/$a) [Label](/pl/$b?from=chat#anchor) " +

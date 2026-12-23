@@ -1,8 +1,8 @@
 package dev.mmalt
 
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.runtime.*
-import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -16,6 +16,18 @@ import org.json.JSONObject
 
 internal val LocalNoticeTap = staticCompositionLocalOf<MutableState<String?>?> { null }
 internal val LocalNoticeEditors = staticCompositionLocalOf<MutableIntState?> { null }
+
+// MainActivity is exported. Before switching accounts, look up the one-time key in
+// local state and verify that its issuing session still owns it. Call on IO only.
+internal fun notificationAccount(context: Context, noticeKey: String?, todoKey: String?): String? {
+    if ((noticeKey == null) == (todoKey == null)) return null
+    if ((noticeKey ?: todoKey)?.length != 36) return null
+    return AccountStore(context).keys().singleOrNull { key ->
+        val scope = context.forAccount(key)
+        if (noticeKey != null) BackgroundChecks.destination(scope, noticeKey) != null
+        else TodoReminders.acceptsTap(scope, checkNotNull(todoKey))
+    }
+}
 
 // Opening another chat disposes profile and channel sheets. Wait for any
 // unsaved editor in them before following a notification.
@@ -61,7 +73,7 @@ internal fun NoticeTap(
     val pending = LocalNoticeTap.current ?: return
     val key = pending.value ?: return
     val editors = LocalNoticeEditors.current
-    val context = LocalContext.current
+    val context = currentAccountContext()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val ui = LocalStrings.current
     val route by rememberUpdatedState(Triple(tab, feed, drafts))

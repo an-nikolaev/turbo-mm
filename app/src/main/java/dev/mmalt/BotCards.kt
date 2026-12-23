@@ -46,8 +46,7 @@ private fun cardColor(value: String): String {
 private fun absoluteLink(value: String): String? {
     if (value.isBlank() || value.length > 4096) return null
     val link = value.trim()
-    if (link.startsWith("//")) return null
-    val url = safeUrl(if (link.startsWith('/')) SERVER + link else link) ?: return null
+    val url = siteLink(link) ?: return null
     return url.toString().takeIf { it.length <= 4096 }
 }
 

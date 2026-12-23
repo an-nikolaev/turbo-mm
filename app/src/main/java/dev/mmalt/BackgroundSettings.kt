@@ -36,7 +36,8 @@ private enum class NotificationIssue { Blocked, Failed }
 
 @Composable
 internal fun BackgroundSettings() {
-    val context = LocalContext.current
+    val activityContext = LocalContext.current
+    val context = currentAccountContext()
     val ui = LocalStrings.current
     var checked by remember(context) { mutableStateOf(BackgroundChecks.enabled(context)) }
     var minutes by remember(context) { mutableIntStateOf(BackgroundChecks.options(context).intervalMinutes) }
@@ -106,8 +107,8 @@ internal fun BackgroundSettings() {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(ui.channelText("Фоновая проверка", "Background checks"))
             Text(ui.channelText(
-                "Личные сообщения и упоминания примерно раз в $minutes минут. В спящем режиме возможны задержки. Проверки расходуют заряд батареи.",
-                "Check DMs and mentions about every $minutes minutes. Android may delay checks during sleep. Uses extra battery.",
+                "Личные сообщения и упоминания этого аккаунта примерно раз в $minutes минут. В спящем режиме возможны задержки. Проверки расходуют заряд батареи.",
+                "Check this account’s DMs and mentions about every $minutes minutes. Android may delay checks during sleep. Uses extra battery.",
             ), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
         Switch(checked, onCheckedChange = null, enabled = !waiting)
@@ -129,7 +130,7 @@ internal fun BackgroundSettings() {
         }, style = MaterialTheme.typography.bodySmall, color = colors.error)
         if (problem == NotificationIssue.Blocked) {
             TextButton(modifier = Modifier.testTag("notification-settings"), onClick = {
-                if (!openNotificationSettings(context)) Toast.makeText(context, ui.channelText(
+                if (!openNotificationSettings(activityContext)) Toast.makeText(context, ui.channelText(
                     "Не удалось открыть настройки Android", "Could not open Android settings"), Toast.LENGTH_SHORT).show()
             }) { Text(ui.channelText("Настройки уведомлений Android", "Android notification settings")) }
         }
@@ -138,7 +139,7 @@ internal fun BackgroundSettings() {
 
 @Composable
 private fun NotificationDetails(dismiss: () -> Unit) {
-    val context = LocalContext.current
+    val context = currentAccountContext()
     val ui = LocalStrings.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var options by remember(context) { mutableStateOf(BackgroundChecks.options(context)) }

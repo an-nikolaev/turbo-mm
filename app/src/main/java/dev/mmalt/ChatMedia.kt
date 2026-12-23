@@ -405,7 +405,7 @@ internal class ChatMedia(
     }
 
     private suspend fun request(path: String, limit: Int, accept: String = "image/*") =
-        fetch(Request.Builder().url("${origin}api/v4$path")
+        fetch(Request.Builder().url("${origin.siteUrl}/api/v4$path")
             .header("Authorization", "Bearer $token").header("Accept", accept).build(), limit)
 
     private suspend fun fetch(request: Request, limit: Int): ByteArray? {
@@ -445,7 +445,7 @@ internal class ChatMedia(
     companion object {
         private val validId = Regex("[A-Za-z0-9]{26}")
         private val diskLock = Any()
-        private fun directory(context: Context) = File(context.cacheDir, "chat-media")
+        private fun directory(context: Context) = context.accountCache("chat-media")
 
         fun clear(context: Context) {
             synchronized(diskLock) { check(directory(context).deleteRecursively()) }

@@ -29,6 +29,151 @@ class MessageComposerTest {
     }
     private val noSend = MessageSender { _, _, _ -> error("Unexpected automatic post") }
 
+    @Test fun switchWaitsForLocalCleanupAfterConfirmedSend() = runTest {
+        val disk = CompletableDeferred<Unit>()
+        val slow = object : FeatureCache by cache {
+            override suspend fun remove(key: String) {
+                disk.await()
+                cache.remove(key)
+            }
+        }
+        val sender = MessageSender { _, _, _ -> postId }
+        val composer = MessageComposer(backgroundScope, slow, sender, {}, StandardTestDispatcher(testScheduler))
+        composer.open(channel)
+        runCurrent()
+        composer.edit(channel, "delivered")
+        composer.send(channel, confirmRetry = true)
+        runCurrent()
+        val switching = async { composer.flushForSwitch() }
+        runCurrent()
+        assertFalse(switching.isCompleted)
+        assertNotNull(cache.readDraft(channel))
+        disk.complete(Unit)
+        assertTrue(switching.await())
+        assertNull(cache.readDraft(channel))
+    }
+
+    @Test fun switchWaitsForPendingSendRecordButNotTheNetwork() = runTest {
+        val disk = CompletableDeferred<Unit>()
+        val slow = object : FeatureCache by cache {
+            override suspend fun write(key: String, data: String) {
+                disk.await()
+                cache.write(key, data)
+            }
+        }
+        val sender = MessageSender { _, _, _ -> awaitCancellation() }
+        val composer = MessageComposer(backgroundScope, slow, sender, {}, StandardTestDispatcher(testScheduler))
+        composer.open(channel)
+        runCurrent()
+        composer.edit(channel, "last change")
+        composer.send(channel, confirmRetry = true)
+        val switching = async { composer.flushForSwitch() }
+        runCurrent()
+        assertFalse(switching.isCompleted)
+        disk.complete(Unit)
+        runCurrent()
+        assertTrue(switching.isCompleted)
+        assertTrue(switching.await())
+        val restored = checkNotNull(cache.readDraft(channel)).draft
+        assertEquals("last change", restored.text)
+        assertEquals(SendIssue.Unconfirmed, restored.issue)
+    }
+
+    @Test fun failedThreadWriteBlocksSwitchUntilRetryWithoutAnotherEdit() = runTest {
+        var full = true
+        val disk = object : FeatureCache by cache {
+            override suspend fun write(key: String, data: String) {
+                if (full && key == thread.key) throw IOException("Disk full")
+                cache.write(key, data)
+            }
+        }
+        val composer = MessageComposer(backgroundScope, disk, noSend, {}, StandardTestDispatcher(testScheduler))
+        val draft = composer.open(thread)
+        composer.open(channel)
+        runCurrent()
+        composer.edit(thread, "keep this reply")
+        composer.edit(channel, "saved")
+        assertFalse(composer.flushForSwitch())
+        assertTrue(draft.value.storageError)
+        assertEquals("keep this reply", draft.value.text)
+        assertEquals("saved", cache.readDraft(channel)?.draft?.text)
+        assertNull(cache.readDraft(thread))
+        assertFalse(composer.flushForSwitch())
+        full = false
+        assertTrue(composer.flushForSwitch())
+        assertFalse(draft.value.storageError)
+        assertEquals("keep this reply", cache.readDraft(thread)?.draft?.text)
+    }
+
+    @Test fun failedRestoreWithoutAnEditDoesNotOverwriteExistingDraftOrTrapTheUser() = runTest {
+        saved[channel.key] = "invalid"
+        val composer = MessageComposer(backgroundScope, cache, noSend, {}, StandardTestDispatcher(testScheduler))
+        val draft = composer.open(channel)
+        runCurrent()
+        assertTrue(draft.value.storageError)
+        assertTrue(composer.flushForSwitch())
+        assertEquals("invalid", saved[channel.key])
+    }
+
+    @Test fun switchFlushesRecentEditsIncludingSaveReplacedOnDisposal() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val slow = object : FeatureCache by cache {
+            override suspend fun write(key: String, data: String) {
+                if (key == channel.key) gate.await()
+                cache.write(key, data)
+            }
+        }
+        val composer = MessageComposer(backgroundScope, slow, noSend, {}, StandardTestDispatcher(testScheduler))
+        composer.open(channel)
+        composer.open(thread)
+        runCurrent()
+        composer.edit(channel, "last character!")
+        composer.edit(thread, "reply")
+        val switching = async { composer.flushForSwitch() }
+        runCurrent()
+        assertEquals("reply", checkNotNull(cache.readDraft(thread)).draft.text)
+        assertFalse(switching.isCompleted)
+        composer.flush(channel) // MessageInput.onDispose replaces the write while switching.
+        runCurrent()
+        assertFalse(switching.isCompleted)
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(switching.isCompleted)
+        assertEquals("last character!", checkNotNull(cache.readDraft(channel)).draft.text)
+    }
+
+    @Test fun switchWaitsForDurableQueueMoveWithoutRecreatingDraftOrWaitingForNetwork() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val queued = mutableListOf<Outgoing>()
+        val queue = object : FeatureCache by cache, OutboxStore {
+            override suspend fun queued() = queued.toList()
+            override suspend fun storeOutgoing(item: Outgoing, moveDraft: Boolean) {
+                check(moveDraft)
+                gate.await()
+                cache.remove(item.target.key)
+                queued.add(item)
+            }
+            override suspend fun discard(item: Outgoing) = error("Unexpected discard")
+        }
+        val composer = MessageComposer(backgroundScope, queue, noSend, {}, StandardTestDispatcher(testScheduler))
+        checkNotNull(composer.outbox).directory(setOf(channel.channelId), online = false)
+        val draft = composer.open(channel)
+        runCurrent()
+        composer.edit(channel, "ready")
+        composer.flush(channel)
+        runCurrent()
+        composer.send(channel)
+        val switching = async { composer.flushForSwitch() }
+        runCurrent()
+        assertFalse(switching.isCompleted)
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(switching.isCompleted)
+        assertEquals("ready", queued.single().text)
+        assertEquals(MessageDraft(), draft.value)
+        assertNull(cache.readDraft(channel))
+    }
+
     @Test fun rearrangedPhotoOrderSurvivesDraftRestoreAndSend() = runTest {
         val files = ('a'..'c').map { Attachment(it.toString().repeat(26), "$it.jpg") }
         val moved = listOf(files[2], files[0], files[1])
@@ -198,6 +343,7 @@ class MessageComposerTest {
         assertTrue(draft.value.sending)
         assertEquals("reply", draft.value.text)
         assertEquals(setOf(channel.key, thread.key), saved.keys)
+        composer.flushForSwitch() // The request is still pending.
         waiting.complete(Unit)
         runCurrent()
         assertEquals(SentMessage(thread, postId), emitted.await())

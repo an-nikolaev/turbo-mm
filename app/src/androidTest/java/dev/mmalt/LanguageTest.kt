@@ -75,7 +75,7 @@ class LanguageTest {
             node.assert(hasStateDescription(UiStrings.Russian.muted))
             val pixels = node.captureToImage().toPixelMap()
             val title = (pixels.width / 5 until pixels.width * 3 / 4)
-            assertTrue(title.any { x -> (0 until pixels.height).any { y -> pixels[x, y].toArgb() == Color(0xff818b9e).toArgb() } })
+            assertTrue(title.any { x -> (0 until pixels.height).any { y -> pixels[x, y].toArgb() == Color(0xff8f9cba).toArgb() } })
         }
         compose.onNodeWithTag("channel-two").assertTextContains("2")
         compose.runOnIdle { prefs.setUnreadCounts(false) }
@@ -94,8 +94,8 @@ class LanguageTest {
         }
         val seen = colors("channel-one")
         assertTrue(Color(0xff1f325c).toArgb() in seen)
-        assertTrue(Color(0xff96a5c4).toArgb() in seen)
-        assertTrue(Color(0xff687797).toArgb() in seen)
+        assertTrue(Color(0xffadbcda).toArgb() in seen)
+        assertTrue(Color(0xffa1b3d4).toArgb() in seen)
         assertTrue(Color.White.toArgb() in colors("channel-two"))
         val map = compose.onNodeWithTag("refresh").captureToImage().toPixelMap()
         val pixels = mutableSetOf<Int>()

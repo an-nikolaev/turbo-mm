@@ -14,6 +14,18 @@ import javax.crypto.spec.GCMParameterSpec
 
 // Avoid a generated toString() that might expose a credential in logs.
 internal class ServerSession(val origin: String, val token: String) {
+    var userId: String = ""
+        private set
+    var username: String = ""
+        private set
+
+    fun identify(id: String, name: String) {
+        require(id.isNotBlank() && id.none { it.isISOControl() } && name.none { it.isISOControl() })
+        require(userId.isEmpty() || userId == id)
+        userId = id
+        username = name
+    }
+
     init {
         require(origin == parseOrigin(origin) && token.isNotBlank() && token.none { it.isISOControl() })
     }
@@ -45,7 +57,13 @@ internal class SessionStore(context: Context, private val name: String = "sessio
 
     override fun load(): ServerSession? = synchronized(fileLock) {
         val record = readRecord() ?: return@synchronized null
-        if ('\n' in record) return@synchronized ServerSession(record.substringBefore('\n'), record.substringAfter('\n'))
+        if ('\n' in record) {
+            val fields = record.split('\n')
+            require(fields.size == 2 || fields.size == 4)
+            return@synchronized ServerSession(fields[0], fields[1]).also {
+                if (fields.size == 4) it.identify(fields[2], fields[3])
+            }
+        }
         // Never associate an unbound token from a prior install with a user-entered host.
         val original = parseOrigin(legacyOrigin) ?: return@synchronized null
         ServerSession(original, record).also(::save)
@@ -56,7 +74,8 @@ internal class SessionStore(context: Context, private val name: String = "sessio
         cipher.init(Cipher.ENCRYPT_MODE, existingKey() ?: createKey())
         val iv = cipher.iv
         check(iv.size == IV_BYTES)
-        val record = session.origin + "\n" + session.token
+        val record = session.origin + "\n" + session.token +
+            if (session.userId.isEmpty()) "" else "\n" + session.userId + "\n" + session.username
         val encrypted = cipher.doFinal(record.encodeToByteArray())
         val output = file.startWrite()
         try {
@@ -74,6 +93,20 @@ internal class SessionStore(context: Context, private val name: String = "sessio
     override fun clear(): Unit = synchronized(fileLock) {
         file.delete()
         if (keys.containsAlias(name)) keys.deleteEntry(name)
+    }
+
+    // Never let an in-flight label update save a token after the job revoked it.
+    fun rememberIdentity(id: String, name: String): Unit = synchronized(fileLock) {
+        val current = load() ?: return
+        if (current.username == name && current.userId == id) return
+        current.identify(id, name)
+        save(current)
+    }
+
+    fun revoke(owner: String): Boolean = synchronized(fileLock) {
+        if (load()?.backgroundOwner() != owner) return false
+        clear()
+        true
     }
 
     private fun existingKey() = keys.getKey(name, null) as SecretKey?

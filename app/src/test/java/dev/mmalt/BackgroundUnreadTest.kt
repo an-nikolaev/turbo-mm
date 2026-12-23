@@ -20,6 +20,16 @@ class BackgroundUnreadTest {
         for (item in items) writeUtf8(item.toString()).writeUtf8("\n")
     })
 
+    @Test fun slowerAccountsSkipUnneededWakesAndRecoverAfterClockChanges() {
+        val attempt = 10_000_000L
+        assertTrue(backgroundCheckDue(60, 0L, attempt))
+        assertFalse(backgroundCheckDue(60, attempt, attempt + 45 * 60_000L))
+        assertTrue(backgroundCheckDue(60, attempt, attempt + 60 * 60_000L - 20_000L))
+        assertFalse(backgroundCheckDue(30, attempt, attempt + 15 * 60_000L))
+        assertTrue(backgroundCheckDue(30, attempt, attempt + 30 * 60_000L))
+        assertTrue(backgroundCheckDue(60, attempt, attempt - 1L))
+    }
+
     @Test fun readsOnlyMembershipsWithAnExplicitOriginAndNoGlobalSessionChange() {
         val previous = SERVER
         val session = ServerSession("https://background.example.invalid", "synthetic")
@@ -63,6 +73,10 @@ class BackgroundUnreadTest {
     }
 
     @Test fun partialLegacyOrMixedOwnerResponsesCannotOverwriteTheBaseline() {
+        val row = member(dm, 1).toString() + "\n"
+        assertEquals(parse(member(dm, 1)), backgroundMemberships(Buffer().writeUtf8(row), me))
+        assertTrue(runCatching { backgroundMemberships(Buffer().writeUtf8(row), "b".repeat(26)) }.isFailure)
+        assertTrue(runCatching { backgroundMemberships(Buffer(), me) }.isFailure)
         assertTrue(runCatching { backgroundMemberships(Buffer().writeUtf8("[]\n")) }.isFailure)
         assertTrue(runCatching { backgroundMemberships(Buffer().writeUtf8(member(dm, 2).toString())) }.isFailure)
         assertTrue(runCatching { parse(member(dm, 1), member(room, 1).put("user_id", room)) }.isFailure)
