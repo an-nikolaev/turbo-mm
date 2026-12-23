@@ -55,7 +55,7 @@ sha256sum "$apk"
 
 On macOS use `shasum -a 256 "$apk"`. For APKs published by this project, check that `Signer #1 certificate SHA-256 digest` matches `a56a213c5d9028382639065f5e57d595dc753cad023893f429a343af732a9a15`. The APK file digest changes between releases.
 
-Starting with 0.56.0, GitHub Actions builds the APK from the release source. The maintainer signs it locally and keeps the private key off GitHub. See [Build verification](docs/verification.md) to verify the GitHub attestation and compare the signed APK with your own build from source.
+Starting with 0.56.0, GitHub Actions builds the APK from the release source. The maintainer signs it locally and keeps the private key off GitHub. See [Build verification](docs/verification.en.md) to verify the GitHub attestation and compare the signed APK with your own build from source.
 
 Check for updates in Settings, or enable a check every six hours while the app is open. Downloads are manual. The app checks the size, hash, package, version and signing certificate before handing the APK to Android or saving a copy. Android may ask for permission to install apps from Turbo MM and requires your confirmation.
 

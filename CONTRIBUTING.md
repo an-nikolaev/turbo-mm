@@ -21,7 +21,7 @@ Check [existing issues](https://github.com/an-nikolaev/turbo-mm/issues) first. I
 
 The [Android workflow](.github/workflows/android.yml) runs unit tests and lint, compiles the Android tests, and compares two unsigned optimized APKs built in separate directories. It uses read-only repository permissions and has no signing or publishing step. To repeat the APK comparison in a clean checkout with JDK 21 and `ANDROID_HOME` set, run `bash scripts/check-release.sh`. The script compares your working tree against the committed sources in `HEAD`. A match only establishes repeatability for the tested toolchain. Release signing changes the APK bytes.
 
-To check a published APK against its source tag, follow [Build verification](docs/verification.md). You can reproduce the release and verify the GitHub attestation without access to the private signing key.
+To check a published APK against its source tag, follow [Build verification](docs/verification.en.md). You can reproduce the release and verify the GitHub attestation without access to the private signing key.
 
 Use a test emulator or dedicated Android device. The debug package is `dev.mmalt.debug`. Keep real accounts out of that installation. From the project root run the relevant checks.
 

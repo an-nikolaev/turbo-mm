@@ -1,14 +1,16 @@
-# Verify a Turbo MM release
+# Как проверить APK Turbo MM
 
-Для проверки APK из релизов с 0.56.0 используйте команды ниже. Сначала проверьте, что файл выпустил указанный процесс GitHub Actions для нужного тега. Затем можно повторить сборку самостоятельно. Закрытый ключ для этого не нужен.
+[English](verification.en.md) · [Установка и обновление](../README.md#как-обновиться)
 
-The public Android signing certificate has SHA-256 fingerprint
-`a56a213c5d9028382639065f5e57d595dc753cad023893f429a343af732a9a15`.
-Compare it with a previously trusted release. Version 0.56.0 uses the same package and key in both repositories. Verify that APK against the **new** repository even if your phone downloaded it from the old one.
+Начиная с 0.56.0 можно проверить, какой процесс GitHub Actions выпустил конкретный APK, а затем самостоятельно собрать приложение из того же коммита и сравнить файлы побайтово. Закрытый ключ разработчика для этого не нужен.
 
-## Check the published file
+Для примера возьмём [релиз 0.56.0](https://github.com/an-nikolaev/turbo-mm/releases/tag/v0.56.0). [GitHub Actions](https://github.com/an-nikolaev/turbo-mm/actions/runs/51412437913) собрал его из [коммита `93771c0`](https://github.com/an-nikolaev/turbo-mm/commit/93771c0fe933ab3821c479429ccece05b347e8d8193561c93e4f7e78981aa341). В старом и новом репозиториях лежит один и тот же APK. В обоих случаях проверяйте его по новому репозиторию.
 
-Use a current [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) signed in to GitHub. Run in a new directory, changing the version for subsequent releases. Stop on any failed check.
+## 1. Проверить скачанный файл
+
+Понадобятся Bash, GNU `sha256sum` и свежая версия [GitHub CLI](https://cli.github.com/) с выполненным входом через `gh auth login`.
+
+Откройте пустую папку. Если APK уже скачан, положите его в неё под именем `turbo-mm-0.56.0.apk`. Команда с `--skip-existing` сохранит вашу копию и скачает недостающие файлы. Для другого релиза замените значение `version`. При любой ошибке остановитесь и выясните причину до установки.
 
 ```bash
 set -euo pipefail
@@ -16,7 +18,7 @@ repo=an-nikolaev/turbo-mm
 version=0.56.0
 tag=v$version
 apk=turbo-mm-$version.apk
-gh release download "$tag" -R "$repo" -p "$apk" -p SHA256SUMS
+gh release download "$tag" -R "$repo" -p "$apk" -p SHA256SUMS --skip-existing
 sha256sum -c --ignore-missing SHA256SUMS
 gh release verify-asset "$tag" "$apk" -R "$repo"
 gh attestation verify "$apk" -R "$repo" \
@@ -24,11 +26,15 @@ gh attestation verify "$apk" -R "$repo" \
   --source-ref "refs/tags/$tag" --deny-self-hosted-runners
 ```
 
-The checksum detects download errors. The [immutable release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) binds the file to the published tag. The build attestation links the exact APK to its workflow, source revision and GitHub-hosted runner. Check the revision and workflow before trusting them.
+- **Контрольная сумма** помогает обнаружить повреждение при скачивании. Убедитесь, что `sha256sum` сообщил об успехе именно для APK.
+- **Проверка релиза** подтверждает, что GitHub зафиксировал этот файл в [неизменяемом релизе](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) с указанным тегом.
+- **[Аттестация сборки](https://docs.github.com/en/actions/concepts/security/artifact-attestations)** связывает SHA-256 файла с конкретным запуском [release.yml](../.github/workflows/release.yml). Команда проверяет репозиторий, тег, путь к файлу процесса сборки и то, что задание аттестации выполнилось на машине GitHub.
 
-## Rebuild and compare
+Эти проверки подтверждают происхождение файла. Для проверки соответствия исходникам выполните второй шаг. Чтобы оценить безопасность самого приложения, нужно изучить код, зависимости и сценарии сборки.
 
-Use Linux, Git with SHA-256 repository support, JDK 21, Android SDK platform 36, Build Tools 36.0.0, Python 3 and Bash. Set `ANDROID_HOME`. Continue in the same shell. Inspect the checkout and its dependencies before running build scripts, preferably in a disposable environment.
+## 2. Повторить сборку и сравнить каждый байт
+
+Понадобятся Linux, Git 2.30 или новее с поддержкой репозиториев SHA-256, JDK 21, Android SDK Platform 36, Build Tools 36.0.0 и Python 3 с модулем `venv`. Укажите путь к Android SDK в `ANDROID_HOME`. Продолжайте в том же сеансе Bash. Перед запуском изучите сценарии сборки и зависимости. По возможности используйте изолированную среду.
 
 ```bash
 git clone --branch "$tag" --depth 1 "https://github.com/$repo.git" source
@@ -45,11 +51,15 @@ pip install --require-hashes --only-binary=:all: -r scripts/apk-tools.txt
 bash scripts/verify-apk.sh "../$apk"
 ```
 
-The [comparison script](../scripts/verify-apk.sh) checks the Android certificate and ZIP alignment. It applies the release's public signature to your unsigned build using [apksigcopier](https://github.com/obfusk/apksigcopier), compares every byte and verifies the resulting APK with Android's `apksigner`. A match establishes reproducibility for that toolchain. Auditing the source, build scripts and dependencies remains necessary to assess what the app does.
+Параметр `--source-digest` сверяет коммит в аттестации с тем, который вы скачали. Собранный файл пока без подписи, поэтому его SHA-256 отличается от опубликованного.
 
-## How the maintainer releases
+[Скрипт проверки](../scripts/verify-apk.sh) проверяет сертификат Android и выравнивание ZIP, переносит готовую подпись из релиза на вашу сборку с помощью [apksigcopier](https://github.com/obfusk/apksigcopier), сравнивает файлы командой `cmp` и проверяет подпись полученного APK через `apksigner`. Если содержимое изменилось, проверка не пройдёт. При успехе `cmp` ничего не выводит, а скрипт завершается с кодом 0.
 
-1. The [release workflow](../.github/workflows/release.yml) builds and attests an unsigned APK for a push to main. The separate [Android checks](../.github/workflows/android.yml) run tests and compare two clean builds. Review both runs and compare the unsigned APK with a separate local build of the same revision.
-2. Tag that exact revision. Verify the unsigned artifact's attestation for main and the commit before signing it locally. Keep the signing key and its password off GitHub. Use Build Tools 36.0.0 with `apksigner sign --alignment-preserved true --v1-signing-enabled false --v4-signing-enabled false`. The minimum Android version supports v2 signatures. Run the comparison script.
-3. Extract the public signature with `apksigcopier extract`. Dispatch the release workflow on the tag with only the base64-encoded APKSigningBlock, its decimal offset and the signed APK's SHA-256. A fresh runner rebuilds the app, applies the signature and checks the resulting APK, version, package and certificate. A separate job attests the output without checking out or executing project code.
-4. Verify the tag attestation and compare the downloaded Actions APK against the locally signed file. Publish the Actions artifact, source and specification archives and checksums together from a draft. Repeat the public checks above.
+Отпечаток SHA-256 сертификата подписи Turbo MM — `a56a213c5d9028382639065f5e57d595dc753cad023893f429a343af732a9a15`. Сверьте его с ранее установленным релизом, которому доверяете. Это отпечаток сертификата, он может оставаться одинаковым у разных версий приложения.
+
+## Как разработчик выпускает релиз
+
+1. После отправки в `main` GitHub Actions собирает и аттестует APK без подписи. Отдельный [процесс проверки Android](../.github/workflows/android.yml) запускает тесты и сравнивает две сборки из чистых каталогов. Разработчик проверяет оба результата и сравнивает APK с локальной сборкой из того же коммита.
+2. Разработчик ставит тег на этот коммит и проверяет аттестацию файла для `main` и конкретного коммита. Затем подписывает APK локально с помощью Build Tools 36.0.0 и запускает скрипт сравнения. Для подписи используются параметры `apksigner sign --alignment-preserved true --v1-signing-enabled false --v4-signing-enabled false`. Закрытый ключ и пароль остаются у разработчика.
+3. Команда `apksigcopier extract` извлекает блок подписи. При запуске сборки по тегу разработчик передаёт в GitHub только `APKSigningBlock` в формате Base64, его смещение в байтах и SHA-256 подписанного APK. На чистой машине GitHub приложение собирается заново. Процесс добавляет подпись, проверяет файл, версию, имя пакета и сертификат. Отдельное задание аттестует результат без запуска кода проекта.
+4. Разработчик проверяет аттестацию по тегу и сравнивает APK из Actions с подписанным локально файлом. В черновик релиза загружает APK из Actions, архивы исходников и спецификаций и контрольные суммы. После публикации повторяет проверку доступных всем файлов.
