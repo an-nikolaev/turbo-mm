@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.sync.Semaphore
 
@@ -112,13 +113,32 @@ internal fun ReactorDialog(
 }
 
 @Composable
-internal fun ReactionLabel(name: String, count: Int, catalog: EmojiCatalog?, animations: Semaphore?) {
-    val label = catalog?.label(name) ?: quickEmoji.firstOrNull { it.name == name }?.unicode ?: ":$name:"
-    Row(Modifier.semantics { contentDescription = "$name, $count" }, verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.widthIn(max = 84.dp)) {
-            EmojiGlyph(name, label, LocalCustomEmoji.current[name], 22.dp, animations)
+internal fun ReactionLabel(
+    name: String, count: Int, catalog: EmojiCatalog?, animations: Semaphore?, mine: Boolean = false,
+) {
+    val description = "$name, $count" + if (mine) LocalStrings.current.yourReaction else ""
+    val id = LocalCustomEmoji.current[name]
+    val label = catalog?.label(name) ?: quickEmoji.firstOrNull { it.name == name }?.unicode
+    var unavailable by remember(id, LocalMedia.current) { mutableStateOf(false) }
+    val image = emojiImage(id) { unavailable = true }
+    Row(Modifier.semantics { contentDescription = description }, verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (unavailable || (id == null && label?.startsWith(':') == true)) {
+            Text(":$name:", Modifier.widthIn(max = 84.dp).heightIn(min = reactionGlyphSize()), style = MaterialTheme.typography.bodySmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        } else {
+            // Reserve the same square before the catalog, still frame or animation is available.
+            Box(Modifier.size(reactionGlyphSize()).testTag("reaction-glyph-$name"), contentAlignment = Alignment.Center) {
+                if (id != null && image != null) {
+                    MessageEmoji(id, image, Modifier.fillMaxSize().testTag("custom-emoji-$name"), animations)
+                } else if (id == null && label != null) {
+                    Text(label, Modifier.wrapContentSize(unbounded = true), fontSize = 20.sp, lineHeight = 20.sp,
+                        maxLines = 1)
+                } else {
+                    Text("…", style = MaterialTheme.typography.bodySmall)
+                }
+            }
         }
-        Text(count.toString(), style = MaterialTheme.typography.labelLarge)
+        Text(count.toString(), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
     }
 }

@@ -3,6 +3,7 @@ package dev.mmalt
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -212,6 +213,58 @@ class ReactionFeedScreenTest {
             animated.assertCountEquals(0)
             assertTrue(still.sameAs(frame()))
             assertEquals(listOf(fixture.path), fixture.requests)
+        } finally {
+            scope.cancel()
+            fixture.close()
+        }
+    }
+
+    @Test fun unicodeAndGifHaveMatchingFramesInChatAndFeedEvenBeforeLoading() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val me = "m".repeat(26)
+        val actor = "a".repeat(26)
+        val channel = "c".repeat(26)
+        val directory = Directory(listOf(ChatChannel(channel, ChannelKind.Private, "Test", 10)), me)
+        val keys = listOf("heart:$actor", "wave_demo:$actor")
+        val post = ChatPost("p".repeat(26), channel, me, "Test", 11, reactions = keys)
+        val feed = cachedFeed(scope, ReactionFeedState(keys.map { ReceivedReaction(post, it, 20, false, 25) },
+            fetchedAt = 25).encodeFeed(me))
+        val reader = ReactionReader(scope, MattermostReactions("fake") { error("Unexpected toggle") }, {})
+        val fixture = AnimatedReactionFixture()
+        val catalog = CustomEmojiIndex(mapOf("wave_demo" to fixture.id))
+        val loaded = mutableStateOf(false)
+        val inFeed = mutableStateOf(false)
+        fun size(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().size
+        fun geometry(name: String) = size("reaction-frame-$name") to size("reaction-glyph-$name")
+        fun awaitGif() = compose.waitUntil(5000) {
+            compose.onAllNodesWithTag("animated-emoji", useUnmergedTree = true).fetchSemanticsNodes().size == 1
+        }
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalMedia provides if (loaded.value) fixture.media else null,
+                    LocalCustomEmoji provides catalog, LocalAnimatedEmoji provides true,
+                    LocalReactions provides reader, LocalReactionUser provides me) {
+                    if (inFeed.value) ReactionFeedScreen(feed, directory, {}, {})
+                    else MaterialTheme { PostReactions(post.copy(reactions = listOf("heart:$me", keys.last()))) }
+                }
+            }
+            compose.onNodeWithTag("reaction-${post.id}-heart").assertIsSelected()
+            val expected = geometry("heart")
+            assertEquals(expected, geometry("wave_demo"))
+            val touch = with(compose.density) { 48.dp.roundToPx() }
+            assertTrue(size("reaction-${post.id}-heart").height >= touch)
+            assertTrue(size("add-reaction-${post.id}").height >= touch)
+            compose.runOnIdle { loaded.value = true }
+            awaitGif()
+            assertEquals(expected, geometry("wave_demo"))
+            assertEquals(expected.second, size("custom-emoji-wave_demo"))
+            compose.runOnIdle { inFeed.value = true; feed.updateDirectory(directory); feed.resume() }
+            compose.waitUntil(5000) { feed.state.value.entries.size == 2 }
+            compose.onNodeWithTag("received-emoji-${post.id}-heart").assertIsDisplayed()
+            awaitGif()
+            assertTrue(size("received-emoji-${post.id}-heart").height >= touch)
+            assertEquals(expected, geometry("heart"))
+            assertEquals(expected, geometry("wave_demo"))
         } finally {
             scope.cancel()
             fixture.close()

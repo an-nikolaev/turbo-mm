@@ -6,6 +6,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotSelected
@@ -17,7 +18,9 @@ import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
@@ -82,6 +85,22 @@ class ReactionUiTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test fun delayedCatalogKeepsUnicodeFrameStableAndUnknownNameAccessible() {
+        var catalog by mutableStateOf<EmojiCatalog?>(null)
+        var name by mutableStateOf("rocket")
+        compose.setContent {
+            MaterialTheme { ReactionChip(name, 12, catalog, Modifier) }
+        }
+        val frame = compose.onNodeWithTag("reaction-frame-rocket", useUnmergedTree = true)
+        val waiting = frame.fetchSemanticsNode().size
+        compose.runOnIdle { catalog = EmojiCatalog }
+        compose.onNodeWithText("🚀", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(waiting, frame.fetchSemanticsNode().size)
+        compose.runOnIdle { name = "unavailable_server_emoji" }
+        compose.onNodeWithContentDescription("$name, 12", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText(":$name:", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test fun reactionSearchKeepsItsSizeAndFocusWhenTypingAndErasing() {

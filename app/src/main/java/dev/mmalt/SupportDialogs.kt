@@ -60,6 +60,11 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.49.5")
+                Text(ui.channelText("На Android 10 и новее кнопка «Сохранить» в просмотрщике фото кладёт оригинал в «Загрузки». Если сохранить не удалось, можно выбрать папку.",
+                    "On Android 10 and later, Save in the photo viewer puts the original in Downloads. If saving fails, you can choose a folder."))
+                Text(ui.channelText("Обновили набор эмодзи Mattermost, исправили значки в закладках каналов и выровняли размеры реакций под сообщениями и в ленте.",
+                    "Updated the Mattermost emoji set, fixed channel bookmark icons and matched reaction sizes in chats and the reactions feed."))
                 ReleaseHeading("0.49.4")
                 Text(ui.channelText("В чатах и тредах сообщение подсвечивается сразу при касании. При прокрутке подсветка исчезает, а при удержании остаётся до закрытия меню.",
                     "Messages in chats and threads now highlight on touch. Scrolling clears the highlight. Touch and hold to keep it until the menu closes."))

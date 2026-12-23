@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -31,6 +32,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 // Compose delegates to Android's external ACTION_VIEW handler, with no account credentials.
@@ -61,6 +63,7 @@ internal fun ChannelInfoBar(info: ChannelInfo) {
 @Composable
 private fun BookmarkStrip(bookmarks: List<ChannelBookmark>) {
     val colors = MaterialTheme.colorScheme
+    val catalog = if (bookmarks.any { it.emoji.isNotBlank() }) emojiCatalog() else null
     val open = rememberExternalLink()
     val follow = LocalChatLink.current
     val reader = LocalAttachments.current
@@ -88,13 +91,19 @@ private fun BookmarkStrip(bookmarks: List<ChannelBookmark>) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (item.emoji.isNotBlank()) {
-                    val name = item.emoji.trim(':')
-                    val label = markdownPreview(if (item.emoji.first().isLetterOrDigit()) ":$name:" else item.emoji)
-                    Box(Modifier.widthIn(max = 28.dp)) { EmojiGlyph(name, label, LocalCustomEmoji.current[name], 16.dp) }
-                } else {
-                    Text(if (item.file == null) "↗" else "↓", color = colors.primary,
-                        style = MaterialTheme.typography.titleMedium)
+                val fallback = if (item.file == null) "↗" else "↓"
+                val name = item.emoji.trim(':')
+                val custom = LocalCustomEmoji.current[name]
+                val glyph = when {
+                    name.isEmpty() -> null
+                    // Preserve literal Unicode sequences, including keycaps starting with a digit.
+                    name.any { it.code > 127 } -> name
+                    else -> catalog?.label(name.lowercase())?.takeUnless { it.startsWith(':') }
+                }
+                if (glyph == null && custom == null) {
+                    Text(fallback, color = colors.primary, style = MaterialTheme.typography.titleMedium)
+                } else Box(Modifier.widthIn(max = with(LocalDensity.current) { 28.sp.toDp() })) {
+                    EmojiGlyph(name, glyph ?: fallback, custom, 16.dp, LocalMedia.current?.emojiAnimations)
                 }
                 Text(item.displayName, color = colors.onSurface, style = MaterialTheme.typography.labelLarge,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)

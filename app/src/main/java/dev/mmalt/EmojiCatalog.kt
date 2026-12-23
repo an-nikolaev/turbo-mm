@@ -22,36 +22,40 @@ private val extraAliases = mapOf(
     "thinking_face" to "думаю", "white_check_mark" to "готово галочка", "x" to "крестик",
     "laughing" to "смех", "sunglasses" to "очки", "wink" to "подмигивание", "cat" to "кот",
     "dog" to "собака", "coffee" to "кофе", "100" to "сто", "bee" to "пчела",
+    "smiling_face_with_tear" to "улыбка слеза", "ninja" to "ниндзя",
 )
 
-// Reuse the emoji-java catalog already packaged for Markdown. The small mapping contains
-// only names where its primary alias differs from Mattermost's short_name for the same glyph.
+// The only built-in bitmap. This local key cannot be a server file ID.
+internal const val MATTERMOST_EMOJI_ID = "local:mattermost"
+
 internal object EmojiCatalog {
-    private val names = checkNotNull(javaClass.getResourceAsStream("/dev/mmalt/reaction-names.txt"))
-        .bufferedReader().useLines { rows -> rows.associate { it.substringBefore(' ') to it.substringAfter(' ') } }
-    private val popular = quickEmoji.associateBy { it.name }
-    private val shortFlags = setOf("cn", "de", "es", "fr", "gb", "it", "jp", "kr", "ru", "us")
-    val all = EmojiManager.getAll().mapNotNull { emoji ->
-        val alias = emoji.aliases.firstOrNull() ?: return@mapNotNull null
-        if (alias.startsWith("regional_indicator_symbol_") || alias == "ustx") return@mapNotNull null
-        val glyph = if (alias == "pirate_flag") "🏴‍☠️" else emoji.unicode
-        val flag = glyph.length == 4 && glyph.codePointAt(0) in 0x1F1E6..0x1F1FF
-        val name = names[alias] ?: if (flag && alias !in shortFlags) "flag-$alias" else alias
-        val terms = listOfNotNull(name, glyph, emoji.aliases.joinToString(" "), emoji.description,
-            emoji.tags.joinToString(" "), popular[name]?.lookup, extraAliases[name]).joinToString(" ").lowercase()
-        EmojiChoice(name, popular[name]?.unicode ?: glyph, terms)
-    }.distinctBy { it.name }.sortedBy {
-        when {
-            it.name.startsWith("flag-") || it.name in shortFlags -> 2
-            it.unicode.codePointAt(0) in 0x1F600..0x1F64F -> 0
-            else -> 1
+    // Each row contains a complete Unicode sequence, the name sent to Mattermost, then aliases.
+    private val byName = buildMap {
+        val stream = checkNotNull(EmojiCatalog::class.java.getResourceAsStream("/dev/mmalt/reaction-names.txt"))
+        stream.bufferedReader().forEachLine { line ->
+            val fields = line.split(' ')
+            val choice = EmojiChoice(fields[1], fields[0], line)
+            for (i in 1 until fields.size) put(fields[i], choice)
+        }
+        put("mattermost", EmojiChoice("mattermost", ":mattermost:", customId = MATTERMOST_EMOJI_ID))
+    }
+
+    // Build the extra search terms on the picker worker only. Never derive a wire name from
+    // emoji-java: some aliases there refer to a different emoji (e.g. beetle vs ladybug).
+    val all by lazy {
+        val keywords = EmojiManager.getAll().associateBy { it.unicode.replace("\uFE0F", "") }
+        val popular = quickEmoji.associateBy { it.name }
+        byName.mapNotNull { (name, choice) ->
+            if (choice.name != name) return@mapNotNull null
+            val old = keywords[choice.unicode.replace("\uFE0F", "")]
+            val terms = listOfNotNull(choice.lookup, old?.aliases?.joinToString(" "), old?.description,
+                old?.tags?.joinToString(" "), popular[name]?.lookup, extraAliases[name])
+            if (terms.size == 1) choice else choice.copy(lookup = terms.joinToString(" ").lowercase())
         }
     }
 
-    private val byName = all.associateBy { it.name }
-
-    fun label(name: String) = byName[name]?.unicode ?: byName[name.removePrefix("flag-")]?.unicode
-        ?: EmojiManager.getForAlias(name)?.unicode ?: ":$name:"
+    // A search keyword from another emoji set can be a custom shortcode on this server.
+    fun label(name: String) = byName[name]?.unicode ?: ":$name:"
 
     fun builtIn(name: String) = name in byName
 

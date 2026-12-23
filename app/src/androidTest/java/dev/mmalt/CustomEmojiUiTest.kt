@@ -41,6 +41,31 @@ class CustomEmojiUiTest {
         compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
     }
 
+    @Test fun builtInBitmapAndUnicodeRenderWithoutServerOrMediaCache() {
+        compose.setContent {
+            MaterialTheme { MarkdownMessage(":smiling_face_with_tear: :ninja: :mattermost:") }
+        }
+        awaitTag("custom-emoji-mattermost")
+        compose.onNodeWithTag("custom-emoji-mattermost", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("🥲 🥷", substring = true).assertIsDisplayed()
+    }
+
+    @Test fun missingServerImageFallsBackToTheNameAfterLoading() {
+        val fixture = AnimatedReactionFixture()
+        try {
+            val names = CustomEmojiIndex(mapOf("lost" to "z".repeat(26)))
+            compose.setContent {
+                CompositionLocalProvider(LocalCustomEmoji provides names, LocalMedia provides fixture.media) {
+                    ReactionLabel("lost", 1, EmojiCatalog, null)
+                }
+            }
+            compose.waitUntil(5000) { compose.onAllNodesWithText(":lost:").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(":lost:").assertIsDisplayed()
+        } finally {
+            fixture.close()
+        }
+    }
+
     @Test fun onlyVisibleMessageAndReactionGifAnimateAndTogglingDoesNotRefetch() {
         val scope = CoroutineScope(Dispatchers.Main.immediate)
         val instrumentation = InstrumentationRegistry.getInstrumentation()

@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,12 +42,12 @@ internal fun emojiPrefix(value: TextFieldValue): EmojiPrefix? {
     val text = value.text
     val cursor = value.selection.start
     var start = cursor
-    while (start > 0 && cursor - start < 64 && valid(text[start - 1])) start--
+    while (start > 0 && cursor - start < 128 && valid(text[start - 1])) start--
     if (start == cursor || start == 0 || text[start - 1] != ':') return null
     val before = text.getOrNull(start - 2)
     if (before != null && (before.isLetterOrDigit() || before in "_/\\`")) return null
     var end = cursor
-    while (end < text.length && end - start < 64 && valid(text[end])) end++
+    while (end < text.length && end - start < 128 && valid(text[end])) end++
     if (end < text.length && valid(text[end])) return null
     if (text.getOrNull(end) == ':') end++
     return EmojiPrefix(text.substring(start, cursor), start - 1, end)
@@ -65,12 +66,14 @@ internal fun emojiResults(query: String, limit: Int = Int.MAX_VALUE): List<Emoji
 }
 
 @Composable
-internal fun emojiImage(id: String?): ImageBitmap? {
+internal fun emojiImage(id: String?, onUnavailable: (() -> Unit)? = null): ImageBitmap? {
     if (id == null) return null
+    if (id == MATTERMOST_EMOJI_ID) return ImageBitmap.imageResource(R.drawable.emoji_mattermost)
     val media = LocalMedia.current ?: return null
     var image by remember(media, id) { mutableStateOf(media.cached(id, MediaSize.Emoji)?.asImageBitmap()) }
     if (image == null) LaunchedEffect(media, id) {
         image = media.load(id, MediaSize.Emoji)?.asImageBitmap()
+        if (image == null) onUnavailable?.invoke()
     }
     return image
 }
@@ -78,7 +81,7 @@ internal fun emojiImage(id: String?): ImageBitmap? {
 @Composable
 internal fun MessageEmoji(id: String, image: ImageBitmap, modifier: Modifier, animations: Semaphore? = null) {
     val media = LocalMedia.current
-    if (!LocalAnimatedEmoji.current || media == null || !media.animatedEmoji(id)) {
+    if (id == MATTERMOST_EMOJI_ID || !LocalAnimatedEmoji.current || media == null || !media.animatedEmoji(id)) {
         Image(image, null, modifier)
         return
     }

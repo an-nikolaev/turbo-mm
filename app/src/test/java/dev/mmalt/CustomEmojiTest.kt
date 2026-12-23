@@ -46,6 +46,37 @@ class CustomEmojiTest {
         assertEquals(picker.size, picker.distinctBy { it.name }.size)
     }
 
+    @Test fun mattermostNamesAndAliasesResolveToOneSelectableReactionEach() {
+        val all = EmojiCatalog.all
+        assertEquals(3301, all.size)
+        assertEquals(all.size, all.distinctBy { it.name }.size)
+        val names = mutableSetOf<String>()
+        checkNotNull(javaClass.getResourceAsStream("/dev/mmalt/reaction-names.txt")).bufferedReader().forEachLine {
+            val fields = it.split(' ')
+            for (name in fields.drop(1)) {
+                assertTrue(name, names.add(name))
+                assertEquals(name, fields.first(), EmojiCatalog.label(name))
+            }
+        }
+        assertEquals(4457, names.size)
+        assertEquals("🥲", EmojiCatalog.label("smiling_face_with_tear"))
+        assertEquals("🪲", EmojiCatalog.label("beetle"))
+        assertEquals("🐞", EmojiCatalog.label("ladybug"))
+        assertEquals("🥷🏽", EmojiCatalog.label("ninja_medium_skin_tone"))
+        assertEquals("🧑🏾‍🎨", EmojiCatalog.label("artist_medium_dark_skin_tone"))
+        assertEquals("star-struck", EmojiCatalog.search("grinning_face_with_star_eyes").single().name)
+        assertEquals("ninja", EmojiCatalog.search("ниндзя").first().name)
+        assertEquals("smiling_face_with_tear", EmojiCatalog.search("🥲").first().name)
+        assertEquals(MATTERMOST_EMOJI_ID, EmojiCatalog.search("mattermost").first().customId)
+    }
+
+    @Test fun legacySearchTermsCannotReplaceACustomEmojiInAMessage() {
+        val index = CustomEmojiIndex(mapOf("alpaca" to id))
+        assertEquals(id, index.search("alpaca").first().customId)
+        val body = readMarkdown(":alpaca:").blocks.single() as MarkdownBlock.Body
+        assertEquals("alpaca", body.spans.single().customEmoji)
+    }
+
     @Test fun readsAllPagesIntoOneSnapshotAndRestoresOffline() = runTest {
         val cache = Cache()
         val dispatcher = StandardTestDispatcher(testScheduler)

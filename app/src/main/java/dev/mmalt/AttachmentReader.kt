@@ -1,6 +1,7 @@
 package dev.mmalt
 
 import android.content.ContentResolver
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -8,8 +9,11 @@ import android.graphics.ImageDecoder
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.LruCache
+import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -296,6 +300,38 @@ internal class AttachmentReader(
                     progress(it)
                 }
             }
+        }
+    }
+
+    @RequiresApi(29)
+    suspend fun savePhotoToDownloads(
+        temp: File, name: String, mime: String, progress: (TransferProgress) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        // The server can classify a photo as an image even when its name has no extension.
+        val imageType = if (mime.startsWith("image/")) mime else {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(temp.path, bounds)
+            bounds.outMimeType?.takeIf { it.startsWith("image/") } ?: throw IOException("Unknown image format")
+        }
+        val resolver = app.contentResolver
+        val downloads = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        // Insert a new row even for an existing name. MediaStore resolves name collisions.
+        val uri = resolver.insert(downloads, ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, attachmentName(name))
+            put(MediaStore.MediaColumns.MIME_TYPE, imageType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }) ?: throw IOException("Downloads unavailable")
+        var published = false
+        try {
+            save(temp, uri, progress)
+            coroutineContext.ensureActive()
+            scope.coroutineContext.ensureActive()
+            val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            if (resolver.update(uri, values, null, null) != 1) throw IOException("Could not publish photo")
+            published = true
+        } finally {
+            if (!published) runCatching { resolver.delete(uri, null, null) }
         }
     }
 

@@ -18,6 +18,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -160,6 +161,27 @@ private fun EmojiButton(
     }
 }
 
+private val reactionShape = RoundedCornerShape(7.dp)
+
+@Composable
+internal fun reactionGlyphSize() = with(LocalDensity.current) { 20.sp.toDp() }
+
+@Composable
+internal fun ReactionChip(
+    name: String, count: Int, catalog: EmojiCatalog?, modifier: Modifier, mine: Boolean = false,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(modifier = modifier.minimumInteractiveComponentSize(),
+        shape = reactionShape,
+        border = if (mine) BorderStroke(1.dp, colors.primary) else null,
+        color = if (mine) colors.primary.copy(alpha = .12f) else colors.onSurface.copy(alpha = .075f),
+        contentColor = if (mine) colors.primary else colors.onSurfaceVariant) {
+        Box(Modifier.testTag("reaction-frame-$name").padding(horizontal = 9.dp, vertical = 5.dp)) {
+            ReactionLabel(name, count, catalog, LocalMedia.current?.emojiAnimations, mine)
+        }
+    }
+}
+
 @Composable
 internal fun PostReactions(post: ChatPost) {
     val ui = LocalStrings.current
@@ -173,7 +195,6 @@ internal fun PostReactions(post: ChatPost) {
     val keys = remember(post.reactions, writes) { post.withReactions(writes) }
     val counts = remember(keys) { keys.groupingBy { it.substringBefore(':') }.eachCount() }
     val catalog = emojiCatalog()
-    val custom = LocalCustomEmoji.current
     var choosing by remember(post.id) { mutableStateOf(false) }
     var inspecting by remember(post.id) { mutableStateOf<String?>(null) }
     if (choosing) ReactionPicker(post) { choosing = false }
@@ -183,44 +204,25 @@ internal fun PostReactions(post: ChatPost) {
     }
     if (counts.isNotEmpty() || writes.values.any { it.pending }) {
         val colors = MaterialTheme.colorScheme
-        val chip = RoundedCornerShape(7.dp)
-        val neutral = colors.onSurface.copy(alpha = .075f)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             for ((name, count) in counts) {
                 val key = "$name:$user"
                 val mine = key in keys
-                val label = catalog?.label(name) ?: quickEmoji.firstOrNull { it.name == name }?.unicode ?: ":$name:"
-                Surface(modifier = Modifier.minimumInteractiveComponentSize(),
-                    shape = chip,
-                    border = if (mine) BorderStroke(1.dp, colors.primary) else null,
-                    color = if (mine) colors.primary.copy(alpha = .12f) else neutral,
-                    contentColor = if (mine) colors.primary else colors.onSurfaceVariant) {
-                    Row(Modifier.testTag("reaction-${post.id}-$name").semantics {
-                        selected = mine
-                        contentDescription = "$name, $count" + if (mine) ui.yourReaction else ""
-                    }.combinedClickable(
+                ReactionChip(name, count, catalog, mine = mine, modifier = Modifier
+                    .testTag("reaction-${post.id}-$name").semantics { selected = mine }.combinedClickable(
                         role = Role.Button,
                         onLongClickLabel = ui.channelText("Кто отреагировал", "See who reacted"),
                         onLongClick = { inspecting = name },
                         onClick = {
                             if (user.isNotBlank() && writes[key]?.pending != true) reader.toggle(post, user, name)
                         },
-                    ).padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        val id = custom[name]
-                        val image = emojiImage(id)
-                        if (image == null || id == null) Text("$label $count", style = MaterialTheme.typography.bodyMedium)
-                        else {
-                            MessageEmoji(id, image, Modifier.size(20.dp).testTag("custom-emoji-$name"))
-                            Text(" $count", style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
+                    ))
             }
-            if (user.isNotBlank()) Surface(onClick = { choosing = true }, shape = chip,
-                color = neutral, modifier = Modifier.testTag("add-reaction-${post.id}")
-                    .semantics { contentDescription = ui.addReaction }) {
-                Canvas(Modifier.padding(horizontal = 8.dp, vertical = 5.dp).size(20.dp)) {
+            if (user.isNotBlank()) Surface(shape = reactionShape,
+                color = colors.onSurface.copy(alpha = .075f), modifier = Modifier.testTag("add-reaction-${post.id}")
+                    .semantics { contentDescription = ui.addReaction }.clickable(role = Role.Button) { choosing = true }
+                    .minimumInteractiveComponentSize()) {
+                Canvas(Modifier.padding(horizontal = 8.dp, vertical = 5.dp).size(reactionGlyphSize())) {
                     val unit = size.minDimension / 24f
                     val ink = colors.onSurfaceVariant
                     val line = Stroke(2 * unit, cap = StrokeCap.Round)

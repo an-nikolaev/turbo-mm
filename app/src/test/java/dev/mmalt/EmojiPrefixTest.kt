@@ -25,7 +25,7 @@ class EmojiPrefixTest {
 
     @Test fun colonNeedsAnActiveStandaloneToken() {
         for (text in listOf("12:12", "http://example.org:8000", "x/:foo", "\\:name", "foo:", ":",
-            ":vzhuh:", ":a b", "text:foo", ":" + "a".repeat(65))) {
+            ":vzhuh:", ":a b", "text:foo", ":" + "a".repeat(129))) {
             assertNull(text, prefix(text))
         }
         assertNull(emojiPrefix(TextFieldValue(":vzhu", TextRange(1, 5))))
@@ -33,6 +33,8 @@ class EmojiPrefixTest {
         assertEquals("vzhu", prefix(":one::vzhu")?.query)
         assertEquals("взху", prefix("тест\n:взху")?.query)
         assertEquals("Some_Name-2", prefix("(:Some_Name-2")?.query)
+        val longName = "man_and_woman_holding_hands_medium_light_skin_tone_medium_dark_skin_tone"
+        assertEquals(longName, prefix(":$longName")?.query)
     }
 
     @Test fun markdownKeepsUnknownNamesSeparateFromCodeAndLinks() {

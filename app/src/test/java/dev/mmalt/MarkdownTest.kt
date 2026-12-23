@@ -26,6 +26,13 @@ class MarkdownTest {
         assertEquals(text.replace(":+1:", "👍").replace(":rocket:", "🚀"), readMarkdown(text).preview)
     }
 
+    @Test fun mattermostShortcodesRenderInPreviewsIncludingLongNamesAndKeepCodeLiteral() {
+        val couple = "man_and_woman_holding_hands_medium_light_skin_tone_medium_dark_skin_tone"
+        val text = ":smiling_face_with_tear: :ninja: :thumbsup: :$couple: `:ninja:` :team_only:"
+        assertEquals("🥲 🥷 👍 👩🏼‍🤝‍👨🏾 :ninja: :team_only:", readMarkdown(text).preview)
+        assertEquals(listOf("team_only"), spans(text).mapNotNull { it.customEmoji })
+    }
+
     @Test fun mentionsRequireCompleteNamesOutsideLinksAddressesPathsAndCode() {
         val text = "(**@Alex.Smith**), @two_users-3. user@example.org /@path @abc@host @userя " +
             "`@literal` [@label](https://example.org) ![@alt](https://example.org/image) @" + "a".repeat(65)

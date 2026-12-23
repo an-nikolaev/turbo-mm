@@ -1,6 +1,5 @@
 package dev.mmalt
 
-import com.vdurmont.emoji.EmojiManager
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.commonmark.ext.gfm.strikethrough.Strikethrough
@@ -57,7 +56,7 @@ private val emoticons = mapOf(
 private val emoticonPattern = emoticons.keys.joinToString("|") { Regex.escape(it) }
 private val longestEmoticon = emoticons.keys.maxOf { it.length }
 private val inlineToken = Regex(
-    """${webLink.pattern}|(?<![\p{L}\p{N}._+@/-])@$MENTION_USERNAME(?![\p{L}\p{N}._@-])|:[a-z0-9_+-]{1,64}:""" +
+    """${webLink.pattern}|(?<![\p{L}\p{N}._+@/-])@$MENTION_USERNAME(?![\p{L}\p{N}._@-])|:[a-z0-9_+-]{1,128}:""" +
         """|(?<![\p{L}\p{N}_/~@-])~$CHANNEL_SLUG(?![\p{L}\p{N}_~-])""" +
         """|(?=[:;x<])(?<!\S)(?:$emoticonPattern)(?=$|[\s?])""",
     RegexOption.IGNORE_CASE,
@@ -65,14 +64,10 @@ private val inlineToken = Regex(
 private val spaces = Regex("""\s+""")
 
 private fun emoji(shortcode: String): String = when (shortcode) {
-    ":slightly_smiling_face:" -> "🙂"
-    ":upside_down_face:" -> "🙃"
-    ":thinking_face:" -> "🤔"
-    ":heart:" -> "❤️"
     ":melting_face:" -> "🫠"
     ":saluting_face:" -> "🫡"
     ":face_with_tears_of_joy:" -> "😂"
-    else -> EmojiManager.getForAlias(shortcode)?.unicode ?: shortcode
+    else -> EmojiCatalog.label(shortcode.substring(1, shortcode.lastIndex))
 }
 
 internal fun safeUrl(value: String): HttpUrl? {

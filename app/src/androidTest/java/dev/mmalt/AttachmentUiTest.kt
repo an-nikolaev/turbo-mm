@@ -1,6 +1,11 @@
 package dev.mmalt
 
+import android.content.ContentUris
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
@@ -9,10 +14,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.core.content.FileProvider
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -25,10 +32,12 @@ import okio.buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -79,6 +88,101 @@ class AttachmentUiTest {
             compose.onNodeWithText("Close").performClick()
         } finally {
             scope.cancel()
+        }
+    }
+
+    private val photoKey = "turbo-test-${UUID.randomUUID()}"
+    private data class Download(val uri: Uri, val name: String, val folder: String, val pending: Boolean)
+
+    @RequiresApi(29)
+    @Suppress("DEPRECATION") // Include unfinished rows on Android 10 as well.
+    private fun photos(): List<Download> {
+        val downloads = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val columns = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.IS_PENDING)
+        val rows = context.contentResolver.query(MediaStore.setIncludePending(downloads), columns,
+            "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?", arrayOf("%$photoKey%"), null)
+        return checkNotNull(rows).use {
+            buildList {
+                while (it.moveToNext()) add(Download(ContentUris.withAppendedId(downloads, it.getLong(0)),
+                    it.getString(1), it.getString(2), it.getInt(3) != 0))
+            }
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test fun savingAnOriginalTwiceKeepsBothCopiesInDownloadsWithoutAPicker() {
+        assumeTrue(Build.HARDWARE in setOf("ranchu", "goldfish") || Build.PRODUCT.startsWith("sdk_gphone"))
+        val bytes = InstrumentationRegistry.getInstrumentation().context.assets.open("preview.gif").use { it.readBytes() }
+        val names = listOf("$photoKey.gif", "$photoKey.gif", "$photoKey-no-extension")
+        val metadata = names.map { file.copy(name = it, size = bytes.size.toLong()).toJson().toString().toByteArray() }.iterator()
+        val photosClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests.add(request.url.encodedPath)
+            val data = if (request.url.encodedPath == "$path/info") metadata.next() else bytes
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(200).message("Synthetic").body(data.toResponseBody()).build()
+        }.build()
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val reader = AttachmentReader(scope, context, photosClient, photoKey) {}
+        try {
+            compose.setContent {
+                MaterialTheme {
+                    CompositionLocalProvider(LocalAttachments provides reader) {
+                        Column(Modifier.safeDrawingPadding()) { SaveOriginal(file.id) }
+                    }
+                }
+            }
+            assertTrue(photos().isEmpty())
+            for (count in 1..names.size) {
+                compose.onNodeWithTag("save-original-${file.id}").performClick()
+                compose.waitUntil(10000) {
+                    requests.size == 2 * count && compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() &&
+                        photos().count { !it.pending } == count
+                }
+            }
+            val copies = photos()
+            assertEquals(names.size, copies.size)
+            assertEquals(names.size, copies.map { it.name }.distinct().size)
+            assertTrue(copies.any { it.name == names.first() })
+            for (copy in copies) {
+                assertEquals(Environment.DIRECTORY_DOWNLOADS, copy.folder.trimEnd('/'))
+                assertEquals("image/gif", context.contentResolver.getType(copy.uri))
+                assertArrayEquals(bytes, context.contentResolver.openInputStream(copy.uri)!!.use { it.readBytes() })
+            }
+        } finally {
+            scope.cancel()
+            photos().forEach { context.contentResolver.delete(it.uri, null, null) }
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test fun failedAndCancelledSavesLeaveNoPendingDownload() = runBlocking<Unit> {
+        assumeTrue(Build.HARDWARE in setOf("ranchu", "goldfish") || Build.PRODUCT.startsWith("sdk_gphone"))
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val reader = AttachmentReader(scope, context, client, photoKey) {}
+        val temp = File.createTempFile("image", ".gif", context.cacheDir)
+        try {
+            temp.writeBytes(InstrumentationRegistry.getInstrumentation().context.assets.open("preview.gif").use { it.readBytes() })
+            val failure = runCatching {
+                reader.savePhotoToDownloads(temp, "$photoKey.gif", "image/gif") {
+                    if (it.bytes > 0) throw IOException("Interrupted write")
+                }
+            }.exceptionOrNull()
+            assertEquals("Interrupted write", failure?.message)
+            assertTrue(photos().isEmpty())
+            val job = launch {
+                reader.savePhotoToDownloads(temp, "$photoKey.gif", "image/gif") {
+                    if (it.bytes > 0) this@launch.cancel()
+                }
+            }
+            job.join()
+            assertTrue(job.isCancelled)
+            assertTrue(photos().isEmpty())
+        } finally {
+            scope.cancel()
+            temp.delete()
+            photos().forEach { context.contentResolver.delete(it.uri, null, null) }
         }
     }
 

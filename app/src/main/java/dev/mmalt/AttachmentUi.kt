@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.text.format.Formatter
 import android.webkit.MimeTypeMap
 import android.widget.Toast
@@ -490,21 +491,28 @@ internal fun AttachmentDialog(
             ?: "application/octet-stream"
     }
     val canOpen = !saveOriginal && !isApkAttachment(file.name, mime)
+    suspend fun export(message: String, write: suspend () -> Unit) {
+        saving = true
+        exportFailed = false
+        progress.value = TransferProgress()
+        try {
+            write()
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            exportFailed = true
+            saving = false
+            return
+        }
+        withContext(Dispatchers.Main.immediate) {
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            dismiss()
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime)) { uri ->
         val temp = ready
         if (uri != null && temp != null) scope.launch {
-            saving = true
-            exportFailed = false
-            progress.value = TransferProgress()
-            try {
+            export(ui.fileLabel("File saved", "Файл сохранён")) {
                 reader.save(temp, uri) { progress.value = it }
-                Toast.makeText(context, ui.fileLabel("File saved", "Файл сохранён"), Toast.LENGTH_SHORT).show()
-                dismiss()
-            } catch (error: Exception) {
-                currentCoroutineContext().ensureActive()
-                exportFailed = true
-            } finally {
-                saving = false
             }
         }
     }
@@ -516,7 +524,14 @@ internal fun AttachmentDialog(
         }
     }
     val temp = ready
-    LaunchedEffect(temp) { if (saveOriginal && temp != null) save() }
+    LaunchedEffect(temp) {
+        if (!saveOriginal || temp == null) return@LaunchedEffect
+        if (Build.VERSION.SDK_INT >= 29 && !isApkAttachment(file.name, mime)) {
+            export(ui.fileLabel("Saved to Downloads", "Сохранено в «Загрузки»")) {
+                reader.savePhotoToDownloads(temp, file.name, mime) { progress.value = it }
+            }
+        } else save()
+    }
     fun openExternal(local: File) {
         if (!canOpen) return
         try {
@@ -573,7 +588,8 @@ internal fun AttachmentDialog(
                     if (canOpen) FilledTonalButton(onClick = { openExternal(temp) },
                         modifier = Modifier.fillMaxWidth().testTag("open-file")) { Text(ui.fileLabel("Open with…", "Открыть с помощью…")) }
                     Button(onClick = { save() }, modifier = Modifier.fillMaxWidth().testTag("save-file")) {
-                        Text(ui.fileLabel("Save a copy", "Сохранить копию"))
+                        Text(if (saveOriginal) ui.fileLabel("Save as…", "Сохранить как…")
+                            else ui.fileLabel("Save a copy", "Сохранить копию"))
                     }
                 }
             }

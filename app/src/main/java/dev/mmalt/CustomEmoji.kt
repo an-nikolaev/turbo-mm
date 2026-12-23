@@ -30,7 +30,8 @@ internal class CustomEmojiIndex(names: Map<String, String>) {
     }
     private val custom = byName.map { (name, id) -> EmojiChoice(name, ":$name:", customId = id) }
 
-    operator fun get(name: String) = byName[name.lowercase()]
+    operator fun get(name: String) = if (name.equals("mattermost", ignoreCase = true)) MATTERMOST_EMOJI_ID
+        else byName[name.lowercase()]
 
     // Called on a worker. Prefer exact names, then prefixes, then substring and alias matches.
     fun search(query: String, limit: Int = Int.MAX_VALUE): List<EmojiChoice> {

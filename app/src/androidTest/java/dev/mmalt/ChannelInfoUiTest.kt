@@ -10,6 +10,11 @@ import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -41,6 +46,63 @@ class ChannelInfoUiTest {
         compose.runOnIdle {
             assertEquals(listOf(ChatLink.Channel("help"), ChatLink.Channel("releases", "team")), links)
             assertEquals(listOf("https://example.org/start"), external)
+        }
+    }
+
+    @Test fun stripResolvesShortcodesAndKeepsUnicodeSequencesIntact() {
+        val link = ChannelBookmark("link", "Security", "~help", emoji = ":ninja:")
+        var item by mutableStateOf(link)
+        compose.setContent { ChannelInfoBar(ChannelInfo("room", listOf(item))) }
+        compose.waitUntil(5000) {
+            compose.onAllNodesWithText("🥷", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        for ((code, glyph) in listOf("ninja" to "🥷", "+1" to "👍", "1️⃣" to "1️⃣", "👩🏽‍💻" to "👩🏽‍💻",
+                ":missing_emote:" to "↗")) {
+            compose.runOnIdle { item = link.copy(emoji = code) }
+            compose.onNodeWithText(glyph, useUnmergedTree = true).assertIsDisplayed()
+        }
+        compose.runOnIdle {
+            item = ChannelBookmark("file", "Guide", file = Attachment("f".repeat(26), "guide.pdf"),
+                emoji = "missing_emote")
+        }
+        compose.onNodeWithText("↓", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test fun stripUsesLinkIconUntilTheCustomEmojiAppears() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val bytes = instrumentation.context.assets.open("preview.gif").use { it.readBytes() }
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200)
+                .message("Synthetic").body(bytes.toResponseBody()).build()
+        }.build()
+        val media = ChatMedia(context, client, "fake") {}
+        val bookmarks = listOf(
+            ChannelBookmark("one", "A", "~help", emoji = ":demo_icon:"),
+            ChannelBookmark("two", "B", "~help", emoji = "demo_icon"),
+        )
+        var custom by mutableStateOf(CustomEmojiIndex.Empty)
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalMedia provides media, LocalCustomEmoji provides custom, LocalAnimatedEmoji provides true) {
+                    ChannelInfoBar(ChannelInfo("room", bookmarks))
+                }
+            }
+            val fallback = compose.onAllNodesWithText("↗", useUnmergedTree = true)
+            fallback.assertCountEquals(2)
+            compose.runOnIdle { custom = CustomEmojiIndex(mapOf("demo_icon" to "b".repeat(26))) }
+            val icons = compose.onAllNodesWithTag("custom-emoji-demo_icon", useUnmergedTree = true)
+            compose.waitUntil(5000) { icons.fetchSemanticsNodes().size == 2 }
+            fallback.assertCountEquals(0)
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("animated-emoji", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.runOnIdle { custom = CustomEmojiIndex.Empty }
+            fallback.assertCountEquals(2)
+            icons.assertCountEquals(0)
+        } finally {
+            media.close()
+            ChatMedia.clear(context)
         }
     }
 

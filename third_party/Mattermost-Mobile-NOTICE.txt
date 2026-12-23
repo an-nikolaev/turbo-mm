@@ -2,10 +2,12 @@ Mattermost Mobile
 Copyright 2015-present Mattermost, Inc.
 © 2016-present Mattermost, Inc.  All Rights Reserved.  See LICENSE.txt for license information.
 
-Turbo MM adapts short names from the Mattermost Mobile emoji catalog in
-dev/mmalt/reaction-names.txt. It matches names to emoji-java aliases by Unicode
-sequence and keeps only pairs that differ. The original catalog is available at
+Turbo MM converts the Unicode sequences and short names from the Mattermost
+Mobile emoji catalog into a text table in dev/mmalt/reaction-names.txt.
+It also includes the unmodified mattermost.png as emoji_mattermost.png.
+The original catalog and image are available at
 https://github.com/mattermost/mattermost-mobile/blob/9e46f66793fc00444a63084988462ed648447c68/app/utils/emoji/emoji.json
+https://github.com/mattermost/mattermost-mobile/blob/9e46f66793fc00444a63084988462ed648447c68/assets/base/images/emojis/mattermost.png
 
 The APK includes the Apache License, Version 2.0 in assets/Apache-2.0.txt.
 The original LICENSE.txt and NOTICE.txt are available at

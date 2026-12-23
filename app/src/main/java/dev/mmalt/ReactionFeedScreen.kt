@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -173,15 +172,11 @@ private fun ReactionPost(
             color = colors.onSurfaceVariant)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(group.counts.keys.toList(), key = { it }) { name ->
-                Box(Modifier.testTag("received-emoji-${post.id}-$name").clickable(
-                    role = Role.Button, onClickLabel = ui.channelText("Кто отреагировал", "See who reacted"),
-                    onClick = { inspect(name) },
-                ).heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
-                    Box(Modifier.background(colors.onSurface.copy(alpha = .075f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 10.dp, vertical = 5.dp)) {
-                        ReactionLabel(name, group.counts.getValue(name), catalog, LocalMedia.current?.emojiAnimations)
-                    }
-                }
+                ReactionChip(name, group.counts.getValue(name), catalog,
+                    Modifier.testTag("received-emoji-${post.id}-$name").clickable(
+                        role = Role.Button, onClickLabel = ui.channelText("Кто отреагировал", "See who reacted"),
+                        onClick = { inspect(name) },
+                    ))
             }
         }
     }

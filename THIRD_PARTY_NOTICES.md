@@ -4,12 +4,12 @@
 
 ## Имена реакций
 
-[reaction-names.txt](app/src/main/resources/dev/mmalt/reaction-names.txt) — адаптированная таблица из 185 пар имён. Слева стоит первый псевдоним из `emojis.json` библиотеки [emoji-java 5.1.1](https://github.com/vdurmont/emoji-java/tree/v5.1.1), справа — `short_name` из [каталога Mattermost Mobile](https://github.com/mattermost/mattermost-mobile/blob/9e46f66793fc00444a63084988462ed648447c68/app/utils/emoji/emoji.json). Пары сверены по последовательностям Unicode без селектора варианта U+FE0F. Таблица содержит только различающиеся имена, без изображений и описаний.
+[reaction-names.txt](app/src/main/resources/dev/mmalt/reaction-names.txt) — адаптированная таблица из [каталога Mattermost Mobile](https://github.com/mattermost/mattermost-mobile/blob/9e46f66793fc00444a63084988462ed648447c68/app/utils/emoji/emoji.json). Для каждой из 3300 последовательностей Unicode поле `image` преобразовано из шестнадцатеричных кодов в символы. За ними через пробел идут основное имя и псевдонимы из `short_names`. Для единственной записи без кода Unicode используется [исходный значок `:mattermost:`](https://github.com/mattermost/mattermost-mobile/blob/9e46f66793fc00444a63084988462ed648447c68/assets/base/images/emojis/mattermost.png) без изменений. Библиотека emoji-java дополняет поиск ключевыми словами.
 
 - **Mattermost Mobile**. Copyright 2015-present Mattermost, Inc. [Apache-2.0](third_party/Apache-2.0.txt) · [уведомление в APK](third_party/Mattermost-Mobile-NOTICE.txt) · [исходная лицензия](https://github.com/mattermost/mattermost-mobile/blob/9e46f66793fc00444a63084988462ed648447c68/LICENSE.txt) · [NOTICE](https://github.com/mattermost/mattermost-mobile/blob/9e46f66793fc00444a63084988462ed648447c68/NOTICE.txt).
 - **emoji-java**. Copyright (c) 2014-present Vincent DURMONT. [MIT](third_party/emoji-java-MIT.txt) · [исходная лицензия](https://github.com/vdurmont/emoji-java/blob/v5.1.1/LICENSE.md).
 - **gemoji**. Copyright (c) 2019 GitHub, Inc. Авторы [emoji-java указывают gemoji как основу своих данных](https://github.com/vdurmont/emoji-java/tree/v5.1.1#credits). [MIT](third_party/gemoji-MIT.txt) · [исходная лицензия](https://github.com/github/gemoji/blob/master/LICENSE).
-- **emoji-data**. Copyright (c) 2013 Cal Henderson. Все 185 имён в правом столбце также присутствуют в [этом каталоге](https://github.com/iamcal/emoji-data). Для него приложена отдельная копия [MIT](third_party/emoji-data-MIT.txt) · [исходная лицензия](https://github.com/iamcal/emoji-data/blob/master/LICENSE).
+- **emoji-data**. Copyright (c) 2013 Cal Henderson. Дополнительные сведения об именах см. в [каталоге emoji-data](https://github.com/iamcal/emoji-data). Для него приложена отдельная копия [MIT](third_party/emoji-data-MIT.txt) · [исходная лицензия](https://github.com/iamcal/emoji-data/blob/master/LICENSE).
 
 ## Библиотеки Android
 
