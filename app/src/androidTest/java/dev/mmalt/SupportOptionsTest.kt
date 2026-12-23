@@ -27,6 +27,19 @@ class SupportOptionsTest {
         } finally { prefs.edit().clear().apply() }
     }
 
+    @Test fun upgradeKeepsOptInButChecksTheNewRepositoryWithoutWaitingForTheOldTimer() = runBlocking<Unit> {
+        prefs.edit().putBoolean("enabled", true).putString("installed", "0.55.0")
+            .putString("new", "0.56.0").putLong("next", 21_600_000L).apply()
+        try {
+            val monitor = UpdateMonitor(prefs)
+            assertTrue(monitor.enabled)
+            assertNull(monitor.available)
+            assertEquals(0L, monitor.remaining(1_000))
+            assertEquals("3.0.0", monitor.checkDue(1_000) { PublicRelease("3.0.0", "v3.0.0", 1, "0".repeat(64)) })
+            assertEquals("3.0.0", UpdateMonitor(prefs).available)
+        } finally { prefs.edit().clear().apply() }
+    }
+
     @Test fun checkIsOptInThrottledAndForgettable() = runBlocking<Unit> {
         val monitor = UpdateMonitor(prefs)
         val check = suspend { PublicRelease("3.0.0", "v3.0.0", 1, "0".repeat(64)) }

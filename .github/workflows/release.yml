@@ -1,0 +1,88 @@
+name: Build and attest APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      block:
+        description: Public v2/v3 APK signing block in base64
+        required: true
+      offset:
+        description: Byte offset of the signing block
+        required: true
+      sha256:
+        description: Expected SHA-256 of the signed APK
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'an-nikolaev/turbo-mm' && (github.event_name == 'push' || github.ref_type == 'tag')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Compile the exact revision on a clean runner
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+          ./gradlew --no-build-cache :app:assembleRelease
+          mkdir dist
+          cp app/build/outputs/apk/release/app-release-unsigned.apk dist/unsigned.apk
+          sha256sum dist/unsigned.apk
+      - name: Apply the public signature to the fresh build and verify the APK
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SIGNATURE: ${{ inputs.block }}
+          OFFSET: ${{ inputs.offset }}
+          EXPECTED: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ && "$OFFSET" =~ ^[1-9][0-9]{0,7}$ ]]
+          python3 -m venv "$RUNNER_TEMP/tools"
+          source "$RUNNER_TEMP/tools/bin/activate"
+          pip install --require-hashes --only-binary=:all: -r scripts/apk-tools.txt
+          mkdir signature
+          printf '%s' "$SIGNATURE" | base64 -d > signature/APKSigningBlock
+          printf '%s\n' "$OFFSET" > signature/APKSigningBlockOffset
+          version="${GITHUB_REF_NAME#v}"
+          apk="dist/turbo-mm-$version.apk"
+          apksigcopier patch signature dist/unsigned.apk "$apk"
+          echo "$EXPECTED  $apk" | sha256sum -c -
+          bash scripts/verify-apk.sh "$apk" dist/unsigned.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          head -n 1 "$RUNNER_TEMP/badging" | grep -F "package: name='dev.mmalt.turbo' " | grep -F "versionName='$version'"
+          rm dist/unsigned.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  attest:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk
+          path: dist
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*.apk

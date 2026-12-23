@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-private const val RELEASE_REPOSITORY = "iBljad/turbo-mm"
+private const val RELEASE_REPOSITORY = "an-nikolaev/turbo-mm"
 internal const val PROJECT_PAGE = "https://github.com/$RELEASE_REPOSITORY"
 internal const val RELEASES_PAGE = "$PROJECT_PAGE/releases"
 private const val RELEASE_API = "https://api.github.com/repos/$RELEASE_REPOSITORY/releases/latest"

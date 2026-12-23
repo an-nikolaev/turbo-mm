@@ -60,6 +60,9 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.56.0")
+                Text(ui.channelText("Новый адрес Turbo MM на GitHub — an-nikolaev/turbo-mm. Мы перенесли туда обновления и обсуждение проблем. Переустанавливать приложение не нужно.",
+                    "Turbo MM has moved to an-nikolaev/turbo-mm on GitHub. Updates and the issue tracker in Settings now use the new repository. No reinstall is needed."))
                 ReleaseHeading("0.55.0")
                 Text(ui.channelText("В чатах и тредах достаточно увидеть свёрнутое сообщение целиком, чтобы оно стало прочитанным. Длинные сообщения отрисовываются по частям. Вход через SSO работает в браузере по умолчанию, если он поддерживает Auth Tab.",
                     "In chats and threads, a collapsed message counts as read once its entire preview is visible. Long posts defer full layout until expanded. SSO can use your default browser if it supports Auth Tab."))

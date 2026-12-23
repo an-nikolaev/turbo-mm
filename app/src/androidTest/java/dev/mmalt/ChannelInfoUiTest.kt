@@ -185,7 +185,7 @@ class ChannelInfoUiTest {
         compose.onNodeWithTag("feedback").assertDoesNotExist()
         compose.runOnIdle {
             assertTrue(opened)
-            assertEquals(listOf("https://github.com/iBljad/turbo-mm/issues", "https://forms.gle/663mZwb7DkEoHJBx7"), external)
+            assertEquals(listOf("https://github.com/an-nikolaev/turbo-mm/issues", "https://forms.gle/663mZwb7DkEoHJBx7"), external)
         }
     }
 }

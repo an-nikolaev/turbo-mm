@@ -23,7 +23,7 @@ Turbo MM has no in-app analytics, advertising SDK, usage counters or automatic c
 
 - **Message checks** are opt-in per account. A shared Android job checks due accounts for direct message and mention counters. It stores a baseline of channel identifiers and counters. Notification checks do not download message bodies. Opening a notification can load the conversation from the server. Android controls delivery timing and lock-screen visibility. Signing out stops checks for that account. You can disable checks independently in each account’s notification settings.
 - **Local reminders** use Android notifications. Review Android’s notification settings if other people can see your lock screen.
-- **Updates** contact GitHub for the latest stable release when requested or when you enable periodic checks while the app is open. APK downloads require a separate action. Update requests do not include Mattermost credentials. GitHub can count asset downloads independently of the app.
+- **Updates** contact GitHub for the latest stable release when requested or when you enable periodic checks while the app is open. Versions through 0.55.0 check the original repository for the final 0.56.0 update. Starting with 0.56.0, the app checks only `an-nikolaev/turbo-mm`. APK downloads require a separate action. Update requests include no Mattermost credentials or installation identifier. GitHub can count asset downloads independently of the app.
 
 ## Diagnostics and feedback
 

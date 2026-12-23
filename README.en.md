@@ -4,7 +4,7 @@
 
 An unofficial Mattermost client for Android 8.0 and later, built with Kotlin, Jetpack Compose and Room. Read cached conversations, switch channels and write replies while the network catches up.
 
-[Русский](README.md) · [Releases](https://github.com/iBljad/turbo-mm/releases) · [Build an APK](#build-an-apk) · [Privacy](PRIVACY.md) · [Contributing](CONTRIBUTING.md)
+[Русский](README.md) · [Releases](https://github.com/an-nikolaev/turbo-mm/releases) · [Verify and update](#verify-and-update) · [Build an APK](#build-an-apk) · [Privacy](PRIVACY.md) · [Contributing](CONTRIBUTING.md)
 
 <p>
   <img src="docs/screenshots/chats.png" width="31%" alt="Chats grouped into folders with unread badges">
@@ -25,7 +25,7 @@ The screenshots use fictional conversations. The interface supports English and 
 
 ## Install and sign in
 
-1. Download the APK and `SHA256SUMS` from the **same** [GitHub release](https://github.com/iBljad/turbo-mm/releases). [Verify the APK](#verify-and-update) before opening it, or build it yourself.
+1. Download the APK and `SHA256SUMS` from the **same** [GitHub release](https://github.com/an-nikolaev/turbo-mm/releases). [Verify the APK](#verify-and-update) before opening it, or build it yourself.
 2. Enter the HTTPS base URL for your Mattermost installation, such as `chat.example.org` or `https://example.org/chat`. Include the deployment path if there is one. Omit the team, channel, query and fragment. Check the displayed address before entering credentials.
 3. Choose an available sign-in method. SAML and OpenID Connect require mobile sign-in on the server and a browser with Auth Tab support. Turbo MM tries your default browser first, then Chrome. If neither supports Auth Tab, set a compatible browser as your default. For password sign-in, use the email address, username or LDAP identifier offered by your server. If prompted, enter the six-digit code from your authenticator. Set up MFA in the web client first.
 
@@ -43,15 +43,19 @@ The app can only search content it has received when offline. Reactions received
 
 ## Verify and update
 
+**Running 0.55.0 or earlier?** Install 0.56.0 when offered in Settings, then check again. If you're on a version earlier than 0.45.0, open the saved APK manually. Both repositories offer the same signed 0.56.0 APK. This is the last release in the old repository. Starting with 0.56.0, the app checks only [an-nikolaev/turbo-mm](https://github.com/an-nikolaev/turbo-mm/releases/latest) for updates. Update in place to keep your accounts, drafts and settings.
+
 In the download directory, substitute the filename from your release. Compare the first command’s output with the matching line in `SHA256SUMS`. The second command uses Android SDK Build Tools.
 
 ```sh
-apk=turbo-mm-0.54.0.apk
+apk=turbo-mm-0.56.0.apk
 sha256sum "$apk"
 "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk"
 ```
 
 On macOS use `shasum -a 256 "$apk"`. For APKs published by this project, check that `Signer #1 certificate SHA-256 digest` matches `a56a213c5d9028382639065f5e57d595dc753cad023893f429a343af732a9a15`. The APK file digest changes between releases.
+
+Starting with 0.56.0, GitHub Actions builds the APK from the release source. The maintainer signs it locally and keeps the private key off GitHub. See [Build verification](docs/verification.md) to verify the GitHub attestation and compare the signed APK with your own build from source.
 
 Check for updates in Settings, or enable a check every six hours while the app is open. Downloads are manual. The app checks the size, hash, package, version and signing certificate before handing the APK to Android or saving a copy. Android may ask for permission to install apps from Turbo MM and requires your confirmation.
 
@@ -72,7 +76,7 @@ The personal build uses package `dev.mmalt` and a local debug signing key. It ca
 
 No in-app telemetry. Read [how data is stored and shared](PRIVACY.md) before connecting a work account. The session is encrypted using Android Keystore. The local chat database and media cache have no additional application-level encryption.
 
-[GitHub issues](https://github.com/iBljad/turbo-mm/issues) are public. Settings also links to a [feedback form](https://forms.gle/663mZwb7DkEoHJBx7). Diagnostics can be reviewed and copied manually. Keep login details, server addresses, names and chat content out of reports.
+[GitHub issues](https://github.com/an-nikolaev/turbo-mm/issues) are public. Settings also links to a [feedback form](https://forms.gle/663mZwb7DkEoHJBx7). Diagnostics can be reviewed and copied manually. Keep login details, server addresses, names and chat content out of reports.
 
 See [Contributing](CONTRIBUTING.md) for testing instructions and the [functional specification](specs/README.md) for product behavior in Russian.
 
