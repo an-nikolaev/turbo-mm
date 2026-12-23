@@ -7,9 +7,13 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.text.Collator
 
 // One instance per session. All calls, including JSON parsing, run on a worker dispatcher.
-internal class ChatApi(private val http: ChatHttp) : ChatSource {
+internal class ChatApi(private val http: ChatHttp, private val handles: DirectHandles?) : ChatSource {
+    constructor(http: ChatHttp) : this(http, null)
+
+    @Volatile private var lastDirectory: Directory? = null
     private var selfId: String? = null
     private var username = ""
     private var selfName = ""
@@ -24,7 +28,7 @@ internal class ChatApi(private val http: ChatHttp) : ChatSource {
             selfId ?: json {
                 val profile = JSONObject(http.request("/users/me", null))
                 username = profile.text("username")
-                selfName = listOf("first_name", "last_name").map { profile.text(it).trim() }
+                selfName = listOf("first_name", "last_name").map { profile.text(it).withoutBidiControls().trim() }
                     .filter(String::isNotEmpty).joinToString(" ")
                 val id = profile.id()
                 // Keep only rules from this login. Optional notification settings must never block the directory.
@@ -56,7 +60,9 @@ internal class ChatApi(private val http: ChatHttp) : ChatSource {
             val label = selfName.ifBlank { username.trim().takeIf { it.isNotEmpty() }?.let { "@$it" }.orEmpty() }
             if (label.isBlank()) emptyMap() else mapOf(userId to label)
         } else emptyMap()
-        Directory(channels, userId, System.currentTimeMillis(), names, username, rows.channelBanners())
+        Directory(channels, userId, System.currentTimeMillis(), names, username, rows.channelBanners()).also {
+            if (handles != null) lastDirectory = it
+        }
     }
 
     private suspend fun loadTeamNames() {
@@ -83,20 +89,24 @@ internal class ChatApi(private val http: ChatHttp) : ChatSource {
         val ids = userIds.filterTo(linkedSetOf(), ID::matches)
         if (ids.isEmpty()) return emptyMap()
         val body = http.request("/users/ids", JSONArray(ids).toString())
-        return json {
+        val logins = mutableMapOf<String, String>()
+        val names = json {
             val rows = JSONArray(body)
-            buildMap {
+            buildMap<String, String> {
                 for (index in 0 until rows.length()) {
                     val user = rows.getJSONObject(index)
                     val id = user.id()
                     if (id !in ids) continue
-                    val fullName = "${user.text("first_name")} ${user.text("last_name")}".trim()
-                    val username = user.text("username").trim()
+                    val fullName = "${user.text("first_name")} ${user.text("last_name")}".withoutBidiControls().trim()
+                    val username = user.text("username").withoutBidiControls().trim()
+                    if (handles != null) logins[id] = user.text("username")
                     if (fullName.isNotBlank()) put(id, fullName)
                     else if (username.isNotBlank()) put(id, "@$username")
                 }
             }
         }
+        lastDirectory?.let { handles?.update(it, logins) }
+        return names
     }
 
     override suspend fun posts(channelId: String, before: String?): PostPage {
@@ -213,9 +223,9 @@ internal fun JSONObject.visibleFileIds(): JSONArray? = when {
     else -> receiptFiles()?.takeIf { it.isNotEmpty() }?.let { JSONArray(it) }
 }
 
-// Mattermost Mobile displays new files in metadata order. Only the caller's
-// validated IDs may appear, even if metadata still contains removed uploads.
-internal fun JSONObject.filesInDisplayOrder(visible: Set<String>): Map<String, JSONObject?> {
+// The desktop gallery orders by creation time, then by filename with numeric collation.
+// A display sort must never be mistaken for a server acknowledgement of a manual reorder.
+internal fun JSONObject.filesInDisplayOrder(visible: Set<String>, desktop: Boolean = true): Map<String, JSONObject?> {
     if (visible.isEmpty()) return emptyMap()
     val ordered = linkedMapOf<String, JSONObject?>()
     val files = optJSONObject("metadata")?.optJSONArray("files")
@@ -224,10 +234,28 @@ internal fun JSONObject.filesInDisplayOrder(visible: Set<String>): Map<String, J
         val id = file.opt("id") as? String ?: continue
         if (id in visible) ordered[id] = file
     }
+    if (desktop && ordered.size > 1 && ordered.values.all { it != null && it.optLong("create_at") > 0 }) {
+        val byTime = ordered.values.filterNotNull().sortedBy { it.getLong("create_at") }
+        val collator by lazy(LazyThreadSafetyMode.NONE) { Collator.getInstance() }
+        ordered.clear()
+        for (group in byTime.groupBy { it.getLong("create_at") }.values) {
+            val sorted = if (group.size == 1 || group.any { it.text("name").isBlank() }) group else {
+                val names = group.associateWith { it.text("name").take(255) }
+                val width = names.values.maxOf { it.length }
+                val keys = names.mapValues { (_, name) ->
+                    collator.getCollationKey(fileDigits.replace(name) { it.value.padStart(width, '0') })
+                }
+                group.sortedBy { keys.getValue(it) }
+            }
+            for (file in sorted) ordered[file.getString("id")] = file
+        }
+    }
     // Keep files with missing metadata as placeholders in their original relative order.
     for (id in visible) ordered.putIfAbsent(id, null)
     return ordered
 }
+
+private val fileDigits = Regex("[0-9]+")
 
 private fun JSONObject.toChannel(selfId: String, teams: Map<String, String>, slugs: Map<String, String>): ChatChannel? {
     if (optLong("delete_at") != 0L) return null

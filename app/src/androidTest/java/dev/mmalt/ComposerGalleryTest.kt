@@ -67,12 +67,12 @@ class ComposerGalleryTest {
     }
 
     private fun pickAndCancel() {
-        val file = File.createTempFile("gallery-", ".png", File(context.cacheDir, "photo-edits").apply { mkdirs() })
+        val file = File.createTempFile("gallery-", ".png", File(context.cacheDir, "picker-fixtures").apply { mkdirs() })
         try {
             val image = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
             file.outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
             image.recycle()
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.attachments", file)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.pickerfixtures", file)
             compose.onNodeWithTag("attach").assertIsEnabled().performClick()
             compose.onNodeWithTag("attach-photo").performClick()
             compose.runOnIdle {

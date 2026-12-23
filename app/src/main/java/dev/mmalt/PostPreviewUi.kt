@@ -83,7 +83,7 @@ private fun PostPreviewCard(id: String, reader: PostPreviews) {
         val available = post != null && channel != null
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (post != null && channel != null) {
-                val author = post.authorOverride.ifBlank {
+                val author = post.displayAuthor {
                     when {
                         post.webhook -> ui.peopleText("Webhook", "Вебхук")
                         post.userId == directory.selfId -> ui.you

@@ -46,14 +46,14 @@ class UploadPickerTest {
     private val occupied = mutableStateOf(0)
 
     private fun photo(color: Int): Uri {
-        val directory = File(context.cacheDir, "photo-edits").apply { mkdirs() }
+        val directory = File(context.cacheDir, "picker-fixtures").apply { mkdirs() }
         val file = File.createTempFile("picker-test-", ".png", directory)
         fixtures += file
         val image = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
         image.eraseColor(color)
         file.outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         image.recycle()
-        return FileProvider.getUriForFile(context, "${context.packageName}.attachments", file)
+        return FileProvider.getUriForFile(context, "${context.packageName}.pickerfixtures", file)
     }
 
     private fun decode(uri: Uri): Bitmap = checkNotNull(context.contentResolver.openInputStream(uri)).use {
@@ -131,6 +131,16 @@ class UploadPickerTest {
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("photo-preview").fetchSemanticsNodes().isEmpty() }
     }
 
+    // The app copies the exact validated bytes from an external picker before enqueueing.
+    private fun assertCopies(originals: List<Uri>, uploaded: List<Uri>) {
+        fun read(uri: Uri) = checkNotNull(context.contentResolver.openInputStream(uri)).use { it.readBytes() }
+        assertEquals(originals.size, uploaded.size)
+        originals.zip(uploaded).forEach { (source, copy) ->
+            assertEquals("${context.packageName}.attachments", copy.authority)
+            assertArrayEquals(read(source), read(copy))
+        }
+    }
+
     private fun brushSecondPhoto() {
         ready("photo-thumb-1").performClick()
         compose.onNodeWithText("2 / 2").assertIsDisplayed()
@@ -166,6 +176,26 @@ class UploadPickerTest {
         }
     }
 
+    @Test fun mixedSelectionWithAPrivateUriNeverPreviewsOrQueuesAnyFiles() {
+        val external = photo(Color.GREEN)
+        val own = Uri.parse("content://10@${context.packageName}.attachments/photo-edits/test.png")
+        show { _, _ -> listOf(external, own) }
+        choose("photo", "Photo")
+        compose.onNodeWithTag("photo-preview").assertDoesNotExist()
+        choose("video", "Video")
+        choose("file", "File")
+        compose.runOnIdle { assertTrue(added.isEmpty()) }
+    }
+
+    @Test fun singlePrivatePhotoIsRejectedBeforePreview() {
+        show(remaining = 1) { _, _ ->
+            listOf(Uri.parse("content://${context.packageName}.attachments/photo-edits/test.png"))
+        }
+        choose("photo", "Photo")
+        compose.onNodeWithTag("photo-preview").assertDoesNotExist()
+        compose.runOnIdle { assertTrue(added.isEmpty()) }
+    }
+
     @Test fun oneSlotUsesSingleMediaPickerAndReturnsOneUri() {
         val first = photo(Color.BLUE)
         show(remaining = 1, language = UiStrings.Russian) { contract, input ->
@@ -179,11 +209,11 @@ class UploadPickerTest {
         ready("photo-attach").assertTextEquals("Прикрепить")
         compose.runOnIdle { assertTrue(added.isEmpty()) }
         attachPhotos()
-        compose.runOnIdle { assertEquals(listOf(listOf(first)), added) }
+        assertCopies(listOf(first), compose.runOnIdle { added.single() })
     }
 
     @Test fun galleryUsesRestoredDraftForOneThreeAndTenPhotos() {
-        val files = List(10) { photo(Color.BLUE) }
+        val files = List(10) { photo(Color.rgb(it * 25, 0, 255)) }
         val counts = listOf(1, 3, 10)
         loading.value = true
         show(remaining = 10) { contract, _ ->
@@ -196,7 +226,7 @@ class UploadPickerTest {
             choose("photo", "Photo")
             compose.onNodeWithTag("photo-preview").assertIsDisplayed()
             attachPhotos()
-            compose.runOnIdle { assertEquals(files.take(count), added.last()) }
+            assertCopies(files.take(count), compose.runOnIdle { added.last() })
         }
     }
 
@@ -216,10 +246,8 @@ class UploadPickerTest {
         }
         choose("photo", "Photo")
         attachPhotos()
-        compose.runOnIdle {
-            assertEquals(listOf(2, 3), limits)
-            assertEquals(files, added.single())
-        }
+        compose.runOnIdle { assertEquals(listOf(2, 3), limits) }
+        assertCopies(files, compose.runOnIdle { added.single() })
     }
 
     @Test fun photoFallbackAlsoUsesRestoredDraft() {
@@ -235,7 +263,7 @@ class UploadPickerTest {
         choose("photo", "Photo")
         compose.onNodeWithTag("photo-preview").assertIsDisplayed()
         attachPhotos()
-        compose.runOnIdle { assertEquals(listOf(file), added.single()) }
+        assertCopies(listOf(file), compose.runOnIdle { added.single() })
     }
 
     @Test fun cancellingPreviewDoesNotAttachOrChangePhoto() {
@@ -258,7 +286,7 @@ class UploadPickerTest {
         attachPhotos()
         val result = compose.runOnIdle { added.single() }
         assertEquals(2, result.size)
-        assertEquals(second, result[0])
+        assertCopies(listOf(second), result.take(1))
         assertNotEquals(first, result[1])
         val copy = decode(result[1])
         assertEquals(Color.BLUE, copy.getPixel(0, 0))
@@ -279,7 +307,7 @@ class UploadPickerTest {
         compose.runOnIdle { assertTrue(added.isEmpty()) }
         compose.onNodeWithTag("photo-remove").performClick()
         attachPhotos()
-        compose.runOnIdle { assertEquals(listOf(listOf(valid)), added) }
+        assertCopies(listOf(valid), compose.runOnIdle { added.single() })
     }
 
     @Test fun confirmationValidatesEvenAnUnopenedSecondPhoto() {
@@ -333,11 +361,13 @@ class UploadPickerTest {
         choose("photo", "Фото")
         compose.runOnIdle { assertEquals(listOf(listOf(first, second)), added) }
         attachPhotos()
+        assertCopies(listOf(first, second), compose.runOnIdle { added[1] })
         choose("video", "Видео")
         compose.runOnIdle {
             assertEquals(2, attempts)
             assertEquals(listOf("*/*", "image/*", "video/*"), mimeTypes)
-            assertEquals(List(3) { listOf(first, second) }, added)
+            assertEquals(3, added.size)
+            assertEquals(listOf(first, second), added.last())
         }
     }
 

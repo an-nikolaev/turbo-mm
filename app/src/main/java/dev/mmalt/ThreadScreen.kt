@@ -64,7 +64,7 @@ internal fun ThreadScreen(
         val channel = channels[id] ?: return ui.thread
         return channel.peerId?.let { directory.names[it] } ?: channel.displayTitle(ui)
     }
-    fun author(post: ChatPost): String = post.authorOverride.ifBlank {
+    fun author(post: ChatPost): String = post.displayAuthor {
         if (post.webhook) ui.peopleText("Webhook", "Вебхук")
         else if (post.userId == directory.selfId) ui.you
         else state.names[post.userId] ?: directory.names[post.userId] ?: ui.user

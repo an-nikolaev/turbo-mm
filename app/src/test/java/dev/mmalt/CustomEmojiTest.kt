@@ -185,6 +185,25 @@ class CustomEmojiTest {
         }
     }
 
+    @Test fun invalidIndividualRowsDoNotBlockFollowingPagesOrForceMinuteRescans() = runTest {
+        val cache = Cache()
+        var calls = 0
+        val rows = org.json.JSONArray(page).put(0, JSONObject().put("id", id).put("name", "a".repeat(65)))
+            .put(1, "invalid").put(2, JSONObject().put("id", id).put("name", JSONObject.NULL))
+        val api = ChatHttp { _, _ -> if (++calls == 1) rows.toString() else one }
+        val reader = CustomEmojiReader(this, api, cache, {}, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        reader.refresh()
+        runCurrent()
+        assertEquals(198, reader.index.value.byName.size)
+        assertEquals(id, reader.index.value["vzhuh"])
+        assertNull(reader.index.value["null"])
+        assertEquals(198, JSONObject(cache.value!!).length())
+        advanceTimeBy(60_000)
+        reader.refresh()
+        runCurrent()
+        assertEquals(2, calls)
+    }
+
     @Test fun partialOrRepeatedPagesCannotDisplaceWorkingCatalog() = runTest {
         val cached = """{"vzhuh":"$id"}"""
         val cache = Cache(cached)
@@ -195,11 +214,20 @@ class CustomEmojiTest {
             if (calls > 4) error("Unbounded pagination")
             page
         }
-        val reader = CustomEmojiReader(this, api, cache, {}, StandardTestDispatcher(testScheduler))
+        val reader = CustomEmojiReader(this, api, cache, {}, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
         reader.refresh()
         runCurrent()
         assertEquals(2, calls)
         assertEquals(mapOf("vzhuh" to id), reader.index.value.byName)
+        advanceTimeBy(60_000)
+        reader.refresh()
+        runCurrent()
+        assertEquals(2, calls)
+        advanceTimeBy(60_000)
+        reader.refresh()
+        runCurrent()
+        assertEquals(4, calls)
+        advanceTimeBy(180_000)
         reader.refresh()
         runCurrent()
         assertEquals(4, calls)
@@ -245,7 +273,7 @@ class CustomEmojiTest {
                 else -> "[]"
             }
         }
-        val reader = CustomEmojiReader(this, api, cache, {}, StandardTestDispatcher(testScheduler))
+        val reader = CustomEmojiReader(this, api, cache, {}, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
         reader.refresh()
         runCurrent()
         assertEquals(1, writes)
@@ -256,6 +284,7 @@ class CustomEmojiTest {
         reader.refresh(force = true)
         runCurrent()
         assertEquals(id, reader.index.value["vzhuh"])
+        advanceTimeBy(120_000)
         reader.refresh()
         runCurrent()
         assertEquals(4, calls)

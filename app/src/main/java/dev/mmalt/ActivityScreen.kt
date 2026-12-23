@@ -196,7 +196,7 @@ private fun ActivityRow(
     val reaction = event.reaction
     fun name(id: String) = if (id == self) ui.you else names[id] ?: "@${id.take(6)}"
     val title = channel.peerId?.let(names::get) ?: channel.displayTitle(ui)
-    val author = reaction?.let { name(it.actor) } ?: post.authorOverride.ifBlank { name(post.userId) }
+    val author = reaction?.let { name(it.actor).withoutBidiControls() } ?: post.displayAuthor { name(post.userId) }
     val text = event.mention ?: post.shortPreview(ui)
     Column(Modifier.fillMaxWidth().testTag("activity-${event.key}").clickable(onClick = onClick)
         .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {

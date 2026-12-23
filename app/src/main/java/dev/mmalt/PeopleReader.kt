@@ -83,6 +83,7 @@ internal class PeopleReader(
     private val sender: TypingSender,
     private val expire: () -> Unit,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val directHandles: DirectHandles? = null,
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private val remote = PeopleApi(api)
@@ -168,6 +169,14 @@ internal class PeopleReader(
             if (known.size > 250) known.remove(known.keys.first())
         }
         handles = known.values.associate { it.username.lowercase() to it.id }
+        indexDirectProfiles(users)
+    }
+
+    private fun indexDirectProfiles(users: Collection<Person>) {
+        val index = directHandles ?: return
+        val snapshot = directory
+        if (users.isEmpty() || directPeers.isEmpty()) return
+        scope.launch(io) { index.update(snapshot, users.associate { it.id to it.username }) }
     }
 
     fun usernames(): Map<String, String> = handles
@@ -401,6 +410,7 @@ internal class PeopleReader(
             if (visible.isNotEmpty()) {
                 val profiles = request { profiles(visible.keys) }?.associateBy { it.id }
                 if (outdated(time)) continue
+                if (profiles != null) indexDirectProfiles(profiles.values)
                 for ((id, revision) in visible) {
                     val slot = slots[id] ?: continue
                     val profile = profiles?.get(id)

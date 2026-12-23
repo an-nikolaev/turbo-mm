@@ -39,11 +39,23 @@ class MediaExtraShareTest {
         assertEquals(listOf(file), parseSharedContent(intent)?.files)
         assertFalse(context.canReadSharedFile(file))
         assertEquals(listOf(file), intent.clipData!!.imageUris())
+        for (id in listOf(0, 10)) {
+            val scoped = Uri.parse("content://$id@example.documents/shared/42")
+            val shared = share(scoped)
+            assertEquals(listOf(scoped), parseSharedContent(shared)?.files)
+            assertEquals(listOf(scoped), shared.clipData!!.imageUris())
+            assertFalse(context.canReadSharedFile(scoped))
+            assertNull(parseSharedContent(shared.apply { flags = 0 }))
+        }
         assertTrue(ClipData.newPlainText("Text", "text").imageUris().isEmpty())
         assertNull(parseSharedContent(share(file).apply { flags = 0 }))
         assertNull(parseSharedContent(share(file).putExtra(Intent.EXTRA_STREAM, second)))
         for (uri in listOf("file:///local", "https://example.org", "content://dev.mmalt.attachments/1",
             "content://dev.mmalt.debug.attachments/1", "content://0@dev.mmalt.attachments/1",
+            "content://10@dev.mmalt.TURBO.attachments/1", "content://0@dev.mmalt.debug.attachments/1",
+            "content://10@%64ev.mmalt.attachments/1", "content://10%40example.documents/1",
+            "content://10@0@example.documents/1", "content://user@example.documents/1",
+            "content://-1@example.documents/1", "content://2147483648@example.documents/1",
             "content://%64ev.mmalt.attachments/1")) {
             val invalid = share(Uri.parse(uri))
             assertNull(parseSharedContent(invalid))

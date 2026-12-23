@@ -43,6 +43,7 @@ class BackgroundExpiryTest {
                 accounts.add(session, key)
                 val scope = app.forAccount(key)
                 media(key).apply { parentFile!!.mkdirs() }.writeText(key)
+                scope.getSharedPreferences("media", 0).edit().putString("test-owner", key).apply()
                 db(key).apply { parentFile!!.mkdirs() }.createNewFile()
                 scope.getSharedPreferences("todos", 0).edit().putString("owner", session.backgroundOwner())
                     .putString("self", session.userId).putString("post:${todo.postId}", todo.encode())
@@ -83,7 +84,11 @@ class BackgroundExpiryTest {
         val scope = app.forAccount(key)
         assertNull(accounts.session(key).load())
         assertFalse(BackgroundChecks.enabled(scope))
-        assertTrue(scope.getSharedPreferences("todos", 0).all.isEmpty())
+        for (name in listOf("media", "todos", "background-checks")) {
+            assertTrue(scope.getSharedPreferences(name, 0).all.isEmpty())
+            assertFalse(File(root.dataDir, "shared_prefs/$name.$key.xml").exists())
+        }
+        assertEquals(other, app.forAccount(other).getSharedPreferences("media", 0).getString("test-owner", null))
         assertFalse(db(key).exists())
         assertFalse(media(key).exists())
         assertEquals(listOf(other), accounts.keys())
@@ -123,6 +128,7 @@ class BackgroundExpiryTest {
         assertTrue(TodoReminders.acceptsTap(app.forAccount(first), todo.key))
         assertTrue(BackgroundChecks.enabled(app.forAccount(first)))
         assertTrue(media(first).exists())
+        assertEquals(first, app.forAccount(first).getSharedPreferences("media", 0).getString("test-owner", null))
     }
 
     @Test fun oldCleanupCannotStopReopenedReaderOrDropItsReminder() = fixture { login ->

@@ -10,8 +10,8 @@ internal data class Todo(
     val note: String = "", val dueAt: Long = 0L, val done: Boolean = false,
     val key: String = UUID.randomUUID().toString(),
 ) {
-    fun edit(text: String, due: Long): Todo = copy(
-        note = text.trim().take(200), dueAt = due, done = false,
+    fun edit(text: String, due: Long, now: Long = System.currentTimeMillis()): Todo = copy(
+        note = text.trim().take(200), dueAt = if (done && due <= now) 0 else due, done = false,
         key = if (done || due != dueAt) UUID.randomUUID().toString() else key,
     )
 

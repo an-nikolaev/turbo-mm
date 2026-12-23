@@ -75,6 +75,39 @@ class MarkdownTest {
         assertEquals("логотип", rows.single { it.italic }.text)
     }
 
+    @Test fun confirmationUsesTheWholeDisplayedLabelIncludingStyledRuns() {
+        val destination = "https://other.example/login"
+        for (label in listOf("https://sso.example/login", "sso.example", "sso.**example**",
+            "https://other.example:8443", "https://other.example.test", "https://sso.example login")) {
+            val tokens = spans("[$label]($destination)")
+            assertTrue(label, tokens.isNotEmpty() && tokens.all { it.confirmLink && it.link == destination })
+        }
+        for (label in listOf("Документация", "OTHER.example", "https://other.example:443/help",
+            "http://other.example", "Пример **текста**", "🔗", "v0.54.1", "0.55.0")) {
+            assertTrue(label, spans("[$label]($destination)").none { it.confirmLink })
+        }
+        assertTrue(needsLinkConfirmation("https://example.org/", "http://example.org/login"))
+        assertFalse(needsLinkConfirmation("https://bücher.example", "https://xn--bcher-kva.example/"))
+    }
+
+    @Test fun directionalControlsCannotReorderLinkedTextOrAuthors() {
+        val label = "שלום 👩🏽‍💻"
+        val raw = "\u202e$label\u202c"
+        val message = "[$raw](https://example.org)"
+        val tokens = spans(message)
+        assertEquals(label, tokens.joinToString("") { it.text })
+        assertTrue(tokens.all { it.confirmLink })
+        val prefixed = spans("\u202e [label](https://other.example)")
+        assertTrue(prefixed.single { it.link != null }.confirmLink)
+        assertTrue(prefixed.none { it.text.any(Char::isBidiControl) })
+        assertNull(safeUrl("https://example.org/\u2067file"))
+        val post = ChatPost("post", "channel", "user", message, 0, authorOverride = raw)
+        assertEquals(label, post.displayAuthor { "unused" })
+        assertEquals(label, post.copy(authorOverride = "").displayAuthor { raw })
+        assertEquals(raw, post.authorOverride)
+        assertEquals(message, post.text)
+    }
+
     @Test fun channelMentionsRespectBoundariesCodeAndExplicitLinkDestinations() {
         val rows = spans("(**~town-square**), ~backend_api. a~b /~user `~code` " +
             "[~label](https://example.org/~other) ~~старое~~ ~" + "a".repeat(65))

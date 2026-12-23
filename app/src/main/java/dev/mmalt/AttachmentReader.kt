@@ -290,7 +290,7 @@ internal class AttachmentReader(
     }
 
     suspend fun save(temp: File, uri: Uri, progress: (TransferProgress) -> Unit) = withContext(Dispatchers.IO) {
-        require(uri.scheme == ContentResolver.SCHEME_CONTENT)
+        require(uri.externalDocument())
         scope.coroutineContext.ensureActive()
         temp.inputStream().use { input ->
             val stream = app.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("No destination")

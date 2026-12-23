@@ -13,6 +13,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -263,6 +265,29 @@ class MessageInteractionTest {
         last.assertIsNotDisplayed()
         menu.performTouchInput { swipeUp(durationMillis = 80L) }
         last.assertIsDisplayed()
+    }
+
+    @Test fun holdingAnExternalLinkShowsItsAddressWithoutOpeningThePostOrBrowser() = withPostActions { actions ->
+        val post = first.copy(text = "[Documentation](https://example.org/help)")
+        readMarkdown(post.text)
+        val browser = object : UriHandler {
+            override fun openUri(uri: String) = error("Navigation on link hold")
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalPostActions provides actions, LocalUriHandler provides browser) {
+                MaterialTheme {
+                    Column(Modifier.height(200.dp)) {
+                        Spacer(Modifier.height(48.dp))
+                        PostRowContent(post, "Author", "12:00", grouped = false) { error("Thread on link hold") }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("Documentation", useUnmergedTree = true).performTouchInput { longClick() }
+        compose.onNodeWithTag("link-address").assertTextEquals("https://example.org/help")
+        compose.onNodeWithTag("link-copy").assertIsDisplayed()
+        compose.onNodeWithTag("link-cancel").performClick()
+        compose.onNodeWithTag("message-copy").assertDoesNotExist()
     }
 
     @Test fun selectingMoreMessagesSuppressesLinksAndWorksInAThread() = withPostActions { actions ->

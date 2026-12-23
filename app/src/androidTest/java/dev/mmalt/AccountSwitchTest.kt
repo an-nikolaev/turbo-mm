@@ -136,11 +136,13 @@ class AccountSwitchTest {
         val second = accounts.add(session("bob"), accounts.newKey())
         val third = accounts.add(session("alice", "$site/other"), accounts.newKey())
         assertEquals(3, accounts.keys().size)
+        val appearance = app.getSharedPreferences("appearance", 0).all
         for (key in accounts.keys()) {
             val ctx = app.forAccount(key)
             assertEquals(key, ctx.applicationContext.accountKey)
             assertEquals(first, ctx.forAccount(first).accountKey)
             assertEquals(accounts.keys(), AccountStore(ctx).keys())
+            ctx.getSharedPreferences("media", 0).edit().putString("test-owner", key).apply()
             cache(key) {
                 val owner = checkNotNull(accounts.session(key).load()).userId
                 replaceDirectory(Directory(listOf(ChatChannel(channel, ChannelKind.Public, "Room", 1)), owner, 1))
@@ -161,7 +163,9 @@ class AccountSwitchTest {
         assertNull(accounts.session(first).load())
         assertFalse(app.getDatabasePath("chats.db").exists())
         assertFalse(app.accountCache("chat-media").exists())
+        assertTrue(app.getSharedPreferences("media", 0).all.isEmpty())
         for (key in listOf(second, third)) {
+            assertEquals(key, app.forAccount(key).getSharedPreferences("media", 0).getString("test-owner", null))
             cache(key) {
                 assertEquals(key, read(target.key))
                 assertEquals(key, queued().single().text)
@@ -170,6 +174,9 @@ class AccountSwitchTest {
         }
         compose.runOnIdle { login.signOut() }
         await(login, LoginPhase.SignedIn, third)
+        assertTrue(app.forAccount(second).getSharedPreferences("media", 0).all.isEmpty())
+        assertEquals(third, app.forAccount(third).getSharedPreferences("media", 0).getString("test-owner", null))
+        assertEquals(appearance, app.getSharedPreferences("appearance", 0).all)
         assertEquals("$site/other", SERVER)
         compose.runOnIdle { login.signOut() }
         await(login, LoginPhase.SignedOut)

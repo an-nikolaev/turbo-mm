@@ -86,8 +86,8 @@ class MentionsTest {
         val reader = MentionsReader(this, AccountApi("fake") { fetched++; profile }, {},
             MattermostSearch("fake") {
                 when (++searches) {
-                    1 -> throw java.net.SocketTimeoutException("slow server")
-                    2 -> result
+                    1, 2 -> throw java.net.SocketTimeoutException("slow server")
+                    3 -> result
                     else -> throw ChatHttpException(504)
                 }
             }, StandardTestDispatcher(testScheduler), profileKeys = { if (it == self) keys else null })
@@ -95,7 +95,7 @@ class MentionsTest {
         reader.show()
         runCurrent()
         assertEquals(0, fetched)
-        assertEquals(1, searches)
+        assertEquals(2, searches)
         assertTrue(reader.state.value.timedOut)
         assertEquals(SyncIssue.Server, reader.state.value.sync.issue)
         reader.show()
@@ -105,6 +105,7 @@ class MentionsTest {
         reader.refresh()
         runCurrent()
         assertEquals(1, fetched)
+        assertEquals(5, searches)
         assertTrue(reader.state.value.timedOut)
         assertEquals(id, reader.state.value.hits.single().post.id)
     }
@@ -116,7 +117,7 @@ class MentionsTest {
             listOfNotNull(rules.hit(ChatPost(root, room, self, "@alex from cache", 1)))
         }
         val reader = MentionsReader(this, AccountApi("fake") { profile }, {},
-            MattermostSearch("fake") { if (++attempts == 1) reply.await() else result },
+            MattermostSearch("fake") { if (++attempts <= 2) reply.await() else result },
             StandardTestDispatcher(testScheduler), preview = cache)
         reader.updateDirectory(directory.copy(username = "alex"))
         reader.show()
@@ -131,12 +132,138 @@ class MentionsTest {
         assertEquals(local.hits, reader.state.value.hits)
         reader.show()
         runCurrent()
-        assertEquals(1, attempts)
+        assertEquals(2, attempts)
         assertTrue(reader.state.value.timedOut)
         reader.refresh()
         runCurrent()
         assertFalse(reader.state.value.localPreview)
         assertEquals(id, reader.state.value.hits.single().post.id)
+    }
+
+    @Test fun timeoutRetriesOnlyPageZeroOnceWithDirectHandleAndUsesItsCursor() = runTest {
+        for (failure in listOf(java.net.SocketTimeoutException(), ChatHttpException(408), ChatHttpException(504))) {
+            val calls = mutableListOf<JSONObject>()
+            val full = JSONObject(result).put("order", org.json.JSONArray(List(25) { id })).toString()
+            val reader = MentionsReader(this, AccountApi("fake") { profile }, {},
+                MattermostSearch("fake") { req ->
+                    calls += JSONObject(Buffer().also { req.body!!.writeTo(it) }.readUtf8())
+                    if (calls.size == 2) full else throw failure
+                }, StandardTestDispatcher(testScheduler))
+            reader.updateDirectory(directory)
+            reader.show()
+            runCurrent()
+            assertEquals(id, reader.state.value.hits.single().post.id)
+            val query = reader.state.value.recentQuery!!
+            assertTrue(query.startsWith("@alex after:"))
+            assertEquals(1, reader.state.value.next)
+            assertFalse(reader.state.value.timedOut)
+            reader.more()
+            runCurrent()
+            assertEquals(listOf(0, 0, 1), calls.map { it.getInt("page") })
+            assertEquals(listOf(true, false, false), calls.map { it.getBoolean("is_or_search") })
+            assertEquals(listOf(query, query), calls.drop(1).map { it.getString("terms") })
+            assertTrue(reader.state.value.timedOut)
+            assertEquals(id, reader.state.value.hits.single().post.id)
+        }
+    }
+
+    @Test fun timeoutAfterKeywordResultsKeepsOnlyAPreviewUntilTheFirstDirectMatch() = runTest {
+        val partial = JSONObject(result.replace(id, "x".repeat(26)).replace("Hi @Alex!", "@alex.smith"))
+            .put("order", org.json.JSONArray(List(25) { "x".repeat(26) })).toString()
+        for (more in listOf(false, true)) {
+            var calls = 0
+            val reader = MentionsReader(this, AccountApi("fake") { profile }, {},
+                MattermostSearch("fake") {
+                    when (++calls) {
+                        1 -> result.replace("Hi @Alex!", "important")
+                        2 -> throw ChatHttpException(504)
+                        3 -> if (more) partial else """{"order":[],"posts":{}}"""
+                        else -> result.replace(id, "z".repeat(26))
+                    }
+                }, StandardTestDispatcher(testScheduler))
+            reader.updateDirectory(directory)
+            reader.show()
+            runCurrent()
+            reader.refresh()
+            runCurrent()
+            val preview = reader.state.value
+            assertTrue(preview.localPreview && preview.fetchedAt > 0)
+            assertEquals("important", preview.hits.single().key)
+            assertEquals(!more, preview.noServerMatches)
+            assertEquals(more, preview.next != null)
+            assertNotNull(preview.recentQuery)
+            if (more) {
+                reader.more()
+                runCurrent()
+                assertFalse(reader.state.value.localPreview)
+                assertEquals("@Alex", reader.state.value.hits.single().key)
+                reader.updateText(room, "z".repeat(26), "important")
+                assertTrue(reader.state.value.hits.isEmpty())
+            }
+        }
+    }
+
+    @Test fun supplementUsesUpdatedBodyForAnOverlappingBroadHit() = runTest {
+        for (edited in listOf("important", "@alex.smith")) {
+            val cached = "x".repeat(26)
+            val cache = MentionPreview { _, rules -> listOfNotNull(rules.hit(ChatPost(cached, room, self, "@alex", 9))) }
+            var calls = 0
+            val reader = MentionsReader(this, AccountApi("fake") { profile }, {},
+                MattermostSearch("fake") { if (++calls == 1) result else result.replace("Hi @Alex!", edited) },
+                StandardTestDispatcher(testScheduler), preview = cache)
+            reader.updateDirectory(directory.copy(username = "alex"))
+            reader.show()
+            runCurrent()
+            assertEquals(2, calls)
+            val rows = reader.state.value.hits
+            assertEquals(cached, rows.first().post.id)
+            val row = rows.singleOrNull { it.post.id == id }
+            if (edited == "important") assertEquals(edited, row?.post?.text)
+            else assertNull(row)
+        }
+    }
+
+    @Test fun olderKeywordDoesNotHideNewerCachedDirectOrRestoreARevokedMention() = runTest {
+        val cached = "x".repeat(26)
+        val cache = MentionPreview { _, rules ->
+            listOfNotNull(rules.hit(ChatPost(cached, room, self, "@alex cached", 9)))
+        }
+        val broad = result.replace("Hi @Alex!", "important")
+        val direct = result.replace(id, cached).replace("Hi @Alex!", "@alex confirmed").replace("create_at\":3", "create_at\":9")
+        for (action in listOf("empty", "confirmed", "deleted", "edited", "timeout", "left")) {
+            var calls = 0
+            val supplement = CompletableDeferred<String>()
+            val reader = MentionsReader(this, AccountApi("fake") { profile }, {},
+                MattermostSearch("fake") { if (++calls == 1) broad else supplement.await() },
+                StandardTestDispatcher(testScheduler), preview = cache)
+            reader.updateDirectory(directory.copy(username = "alex"))
+            reader.show()
+            runCurrent()
+            assertEquals(2, calls)
+            when (action) {
+                "confirmed" -> supplement.complete(direct)
+                "deleted" -> supplement.complete(direct.replace("\"create_at\"", "\"delete_at\":10,\"create_at\""))
+                "edited" -> supplement.complete(direct.replace("@alex confirmed", "removed"))
+                "timeout" -> supplement.completeExceptionally(ChatHttpException(504))
+                else -> {
+                    if (action == "left") reader.updateDirectory(directory.copy(channels = emptyList()))
+                    supplement.complete("""{"order":[],"posts":{}}""")
+                }
+            }
+            runCurrent()
+            val state = reader.state.value
+            assertNull(state.recentQuery)
+            assertFalse(state.localPreview)
+            when (action) {
+                "deleted", "edited" -> assertEquals(id, state.hits.single().post.id)
+                "left" -> assertTrue(state.hits.isEmpty())
+                else -> {
+                    assertEquals(listOf(cached, id), state.hits.map { it.post.id })
+                    assertEquals(action != "confirmed", state.hits.first().cached)
+                    if (action == "confirmed") assertEquals("@alex confirmed", state.hits.first().post.text)
+                }
+            }
+        }
     }
 
     @Test fun emptySuccessfulSearchUsesBoundedDirectFallbackAndKeepsKnownLocalMatches() = runTest {

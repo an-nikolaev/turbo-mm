@@ -47,7 +47,8 @@ internal class PhoneChats(
         val receipts = server.receipts(token)
         val typing = TypingSender()
         val api = server.api(token)
-        val chats = ChatApi(http)
+        val handles = DirectHandles(cache)
+        val chats = ChatApi(http, handles)
         return ChatController(
             scope, chats, cache, expire,
             events = liveEvents(server.client, token, typing).onRoutes(networkRoutes(context)),
@@ -56,7 +57,7 @@ internal class PhoneChats(
                 val workspaces = WorkspaceReader(session, http, cache, expire)
                 val media = ChatMedia(context, server.client, token, expire)
                 val sidebar = SidebarReader(session, http, cache, expire, canCheck = media::canWarmChats)
-                val people = PeopleReader(session, api, typing, expire)
+                val people = PeopleReader(session, api, typing, expire, directHandles = handles)
                 val bookmarks = BookmarkReader(session, server.bookmarks(token), expire, cache = cache)
                 val composer = MessageComposer(session, cache, server.sender(token), expire,
                     commands = SlashCommands(api, expire) { id ->
@@ -74,8 +75,16 @@ internal class PhoneChats(
                     server.edits(token),
                     emojis = CustomEmojiReader(session, http, cache, expire),
                     search = MessageSearch(session, server.search(token), expire, profiles = ChatApi(http),
-                        localSearch = { query, source -> cache.searchLocal(query, source, people.usernames()) },
-                        history = cache, bookmarks = bookmarks, usernames = people::usernames),
+                        localSearch = { query, source ->
+                            val live = people.usernames()
+                            val names = if (query.contains("in:@", true) || query.contains("from:", true)) {
+                                handles.update(source.directory)
+                                handles.known(source.directory.selfId, live)
+                            } else live
+                            cache.searchLocal(query, source, names)
+                        },
+                        history = cache, bookmarks = bookmarks,
+                        usernames = { handles.known(people.directory.selfId, people.usernames()) }),
                     scheduled = ScheduledReader(session, server.scheduled(token), expire),
                     attachments = AttachmentReader(session, context, server.client, token, expire),
                     feed = ReactionFeed(session, http, cache, expire),
@@ -107,8 +116,19 @@ internal class PhoneChats(
             val name = context.accountDatabase
             if (context.getDatabasePath(name).exists()) check(context.deleteDatabase(name))
         } finally {
-            ChatMedia.clear(context)
-            AttachmentReader.clear(context)
+            try {
+                ChatMedia.clear(context)
+                AttachmentReader.clear(context)
+            } finally {
+                // Both logout and background expiry arrive here after cancelling reminders and
+                // checks. Wait for their queued apply() writes so an empty XML cannot reappear.
+                var removed = true
+                for (name in listOf("media", "todos", "background-checks")) {
+                    context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
+                    if (!context.deleteSharedPreferences(name)) removed = false
+                }
+                check(removed)
+            }
         }
     }
 }

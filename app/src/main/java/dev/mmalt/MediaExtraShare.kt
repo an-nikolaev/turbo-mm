@@ -49,12 +49,17 @@ internal class SharedContentInbox : ViewModel() {
     }
 }
 
-private val providerAuthority = Regex("[a-zA-Z0-9_.-]+")
+private val providerAuthority = Regex("(?:([0-9]{1,10})@)?([a-zA-Z0-9_.-]+)")
 
 internal fun Uri.externalDocument(): Boolean {
-    val provider = encodedAuthority ?: return false
-    if (scheme != ContentResolver.SCHEME_CONTENT || !providerAuthority.matches(provider)) return false
-    return !provider.equals("dev.mmalt.attachments", true) && !provider.equals("dev.mmalt.debug.attachments", true) &&
+    if (scheme != ContentResolver.SCHEME_CONTENT) return false
+    // Android may prefix the authority with a numeric profile ID. Keep the original URI for
+    // permission checks and IO, but reject our providers regardless of the source profile.
+    val match = providerAuthority.matchEntire(encodedAuthority ?: return false) ?: return false
+    val (profile, provider) = match.destructured
+    if (profile.isNotEmpty() && profile.toIntOrNull() == null) return false
+    return !provider.equals("${BuildConfig.APPLICATION_ID}.attachments", true) &&
+        !provider.equals("dev.mmalt.attachments", true) && !provider.equals("dev.mmalt.debug.attachments", true) &&
         !provider.equals("dev.mmalt.turbo.attachments", true)
 }
 
@@ -85,7 +90,7 @@ internal fun parseSharedContent(intent: Intent): SharedContent? {
 }
 
 internal fun Context.canReadSharedFile(uri: Uri): Boolean = try {
-    uri.externalDocument() && !uri.authority.equals("$packageName.attachments", true) &&
+    uri.externalDocument() &&
         checkUriPermission(uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) ==
             PackageManager.PERMISSION_GRANTED
 } catch (_: RuntimeException) {

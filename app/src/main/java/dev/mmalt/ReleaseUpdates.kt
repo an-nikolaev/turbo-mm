@@ -84,7 +84,7 @@ internal fun ReleaseUpdates(
                 scope.launch {
                     try {
                         withContext(Dispatchers.IO + NonCancellable) {
-                            require(uri.scheme == "content")
+                            require(uri.externalDocument())
                             val file = apk.prepare(context, item, cachedOnly = true) {}
                             file.inputStream().use { input ->
                                 requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { input.copyTo(it) }

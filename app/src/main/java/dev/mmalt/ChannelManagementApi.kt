@@ -327,8 +327,9 @@ internal class ChannelManagementApi(private val api: AccountApi) {
     private fun JSONArray.people() = objects().mapNotNull { row ->
         if (row.optLong("delete_at") != 0L) return@mapNotNull null
         val username = row.label("username")
-        if (username.isBlank()) return@mapNotNull null
-        val name = listOf(row.label("first_name"), row.label("last_name")).filter(String::isNotBlank).joinToString(" ")
+        if (username.isBlank() || username.any(Char::isBidiControl)) return@mapNotNull null
+        val name = listOf(row.label("first_name"), row.label("last_name")).filter(String::isNotBlank)
+            .joinToString(" ").withoutBidiControls().trim()
         ChannelPerson(row.getString("id").id(), name.ifBlank { "@$username" }, username)
     }
 

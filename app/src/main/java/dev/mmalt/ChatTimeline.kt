@@ -221,7 +221,7 @@ internal fun ChatTimeline(
                     Box(Modifier.padding(horizontal = 16.dp)) { OutgoingPost(item) }
                 }
                 itemsIndexed(posts, key = { _, post -> post.id }) { index, post ->
-                    val author = post.authorOverride.ifBlank {
+                    val author = post.displayAuthor {
                         if (post.webhook) ui.peopleText("Webhook", "Вебхук")
                         else if (post.userId == state.directory.selfId) ui.you
                         else timeline.names[post.userId] ?: state.directory.names[post.userId] ?: ui.user

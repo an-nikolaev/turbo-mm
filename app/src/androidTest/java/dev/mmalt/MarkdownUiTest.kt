@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -55,6 +56,48 @@ class MarkdownUiTest {
             assertEquals(listOf(ChatLink.Channel("my-channel"), ChatLink.Post(id)), opened)
             assertEquals(listOf("https://example.org/page"), external)
         }
+    }
+
+    @Test fun maskedHostNeedsConfirmationAndCancellationDoesNotNavigate() {
+        val message = "[sso.**example**](https://other.example/login)"
+        readMarkdown(message)
+        val opened = mutableListOf<String>()
+        val handler = object : UriHandler {
+            override fun openUri(uri: String) { opened += uri }
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalUriHandler provides handler) {
+                MaterialTheme { Column(Modifier.padding(40.dp)) { MarkdownMessage(message) } }
+            }
+        }
+        val label = compose.onNodeWithText("sso.example")
+        label.performTouchInput { click() }
+        compose.onNodeWithTag("link-host").assertTextEquals("other.example")
+        compose.onNodeWithTag("link-address").assertTextEquals("https://other.example/login")
+        compose.onNodeWithTag("link-cancel").performClick()
+        label.performTouchInput { click() }
+        compose.runOnIdle { assertTrue(opened.isEmpty()) }
+        compose.onNodeWithTag("link-open").performClick()
+        compose.runOnIdle { assertEquals(listOf("https://other.example/login"), opened) }
+    }
+
+    @Test fun unavailableBrowserAndDevicePolicyAreHandled() {
+        val message = "[Read](https://example.org)"
+        readMarkdown(message)
+        var attempts = 0
+        val browser = object : UriHandler {
+            override fun openUri(uri: String) {
+                if (++attempts == 1) throw IllegalArgumentException("No handler")
+                throw SecurityException("Blocked")
+            }
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalUriHandler provides browser) {
+                MaterialTheme { Column(Modifier.padding(40.dp)) { MarkdownMessage(message) } }
+            }
+        }
+        repeat(2) { compose.onNodeWithText("Read").performTouchInput { click() } }
+        compose.runOnIdle { assertEquals(2, attempts) }
     }
 
     @Test fun mentionsDoNotOverrideBroadcastsLinksOrLiteralText() {

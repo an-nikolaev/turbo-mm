@@ -105,8 +105,7 @@ private fun MarkdownBlock.firstLine(): List<MarkdownSpan>? = when (this) {
 internal fun MarkdownSingleLine(text: String) {
     val parsed = document(text)
     val spans = parsed?.blocks?.firstNotNullOfOrNull { it.firstLine() } ?: listOf(MarkdownSpan(parsed?.preview ?: text))
-    Text(styled(spans), color = MaterialTheme.colorScheme.onBackground,
-        style = MaterialTheme.typography.bodyMedium, inlineContent = inlineEmojis(spans),
+    MarkdownText(spans, color = MaterialTheme.colorScheme.onBackground, style = MaterialTheme.typography.bodyMedium,
         maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
@@ -126,15 +125,35 @@ internal fun MarkdownMessage(text: String, edited: Boolean = false) {
 }
 
 @Composable
-private fun styled(spans: List<MarkdownSpan>, interactive: Boolean = true): AnnotatedString {
+private fun MarkdownText(
+    spans: List<MarkdownSpan>, modifier: Modifier = Modifier, color: Color, style: TextStyle,
+    fontWeight: FontWeight? = null, textAlign: TextAlign? = null, maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+) {
+    val hasLinks = remember(spans) { spans.any { it.link != null } }
+    val visit = if (hasLinks) rememberReviewedLink(spans) else null
+    val hit = if (hasLinks) remember(spans) { MarkdownHitTest() } else null
+    val target = if (hit == null || visit == null) modifier else modifier.inspectMarkdownLink(hit) { url ->
+        visit(url, LinkAction.Inspect)
+    }
+    Text(styled(spans, visit = visit), target, color = color, style = style, fontWeight = fontWeight,
+        inlineContent = inlineEmojis(spans), textAlign = textAlign, maxLines = maxLines, overflow = overflow,
+        onTextLayout = { result -> hit?.layout = result })
+}
+
+@Composable
+private fun styled(
+    spans: List<MarkdownSpan>, interactive: Boolean = true,
+    visit: ((String, LinkAction) -> Unit)? = null,
+): AnnotatedString {
     val colors = MaterialTheme.colorScheme
     val accent = colors.primary
     val codeBackground = colors.onBackground.copy(alpha = .085f)
     val username = LocalUsername.current
     val onChatLink = if (interactive) LocalChatLink.current else null
     val people = if (interactive) LocalPeople.current else null
-    return remember(spans, accent, codeBackground, username, onChatLink, people) {
-        annotatedMarkdown(spans, accent, codeBackground, username, onChatLink, people?.let { it::mention })
+    return remember(spans, accent, codeBackground, username, onChatLink, people, visit) {
+        annotatedMarkdown(spans, accent, codeBackground, username, onChatLink, people?.let { it::mention }, visit)
     }
 }
 
@@ -165,6 +184,7 @@ internal fun annotatedMarkdown(
     spans: List<MarkdownSpan>, accent: Color, codeBackground: Color, username: String,
     onChatLink: ((ChatLink) -> Unit)? = {},
     onMention: ((String) -> Unit)? = null,
+    visit: ((String, LinkAction) -> Unit)? = null,
 ): AnnotatedString = buildAnnotatedString {
     var emojiCount = 0
     for (run in spans) {
@@ -199,7 +219,9 @@ internal fun annotatedMarkdown(
             if (target != null) {
                 addLink(LinkAnnotation.Clickable(run.text, styles) { onChatLink(target) }, start, length)
             } else if (run.link != null) {
-                addLink(LinkAnnotation.Url(run.link, styles), start, length)
+                addLink(LinkAnnotation.Url(run.link, styles) {
+                    visit?.invoke(run.link, if (run.confirmLink) LinkAction.Confirm else LinkAction.Open)
+                }, start, length)
             }
         } else if (run.mention && onMention != null) {
             val login = run.text.drop(1).lowercase()
@@ -224,7 +246,7 @@ private fun MarkdownBlocks(blocks: List<MarkdownBlock>, modifier: Modifier = Mod
                     3 -> type.titleMedium
                     else -> type.bodyLarge
                 }
-                Text(styled(block.spans), color = colors.onBackground, style = style, inlineContent = inlineEmojis(block.spans),
+                MarkdownText(block.spans, color = colors.onBackground, style = style,
                     fontWeight = if (block.heading > 0) FontWeight.Bold else null)
             }
             is MarkdownBlock.Source -> CodePanel(block)
@@ -287,8 +309,7 @@ private fun MarkdownTable(block: MarkdownBlock.Grid) {
                         TableCell.Alignment.RIGHT -> TextAlign.End
                         else -> TextAlign.Start
                     }
-                    Text(styled(cell.spans), Modifier.width(widths[column]).padding(8.dp),
-                        inlineContent = inlineEmojis(cell.spans),
+                    MarkdownText(cell.spans, Modifier.width(widths[column]).padding(8.dp),
                         color = colors.onBackground, style = MaterialTheme.typography.bodyMedium,
                         fontWeight = if (index == 0) FontWeight.Bold else null, textAlign = alignment)
                 }
@@ -302,11 +323,16 @@ private fun MarkdownTable(block: MarkdownBlock.Grid) {
 @Composable
 internal fun MarkdownCardLabel(
     text: String, style: TextStyle, color: Color, modifier: Modifier = Modifier, wholeLink: Boolean = false,
+    external: String? = null,
 ) {
     val parsed = document(text)
-    val spans = remember(parsed, text, wholeLink) {
+    val spans = remember(parsed, text, wholeLink, external) {
         val runs = (parsed?.blocks?.singleOrNull() as? MarkdownBlock.Body)?.spans ?: listOf(MarkdownSpan(text))
-        if (wholeLink) runs.map { it.copy(link = null, chatLink = null, mention = false) } else runs
+        if (!wholeLink) runs else {
+            val confirm = external != null && needsLinkConfirmation(runs.joinToString("") { it.text }, external)
+            runs.map { it.copy(text = it.text.withoutBidiControls(), link = external, chatLink = null,
+                mention = false, confirmLink = confirm) }
+        }
     }
-    Text(styled(spans), modifier, color = color, style = style, inlineContent = inlineEmojis(spans))
+    MarkdownText(spans, modifier, color = color, style = style)
 }

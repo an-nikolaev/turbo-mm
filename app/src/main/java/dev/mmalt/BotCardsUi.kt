@@ -110,10 +110,9 @@ private fun CardLabel(text: String, link: String, style: TextStyle) {
         return
     }
     val follow = LocalChatLink.current
-    val open = rememberExternalLink()
-    MarkdownCardLabel(text, style, colors.primary, Modifier.clickable {
-        if (target != null) follow(target) else if (url != null) open(url.toString())
-    }, wholeLink = true)
+    val tap = if (target == null) Modifier else Modifier.clickable { follow(target) }
+    MarkdownCardLabel(text, style, colors.primary, tap, wholeLink = true,
+        external = if (target == null) url?.toString() else null)
 }
 
 @Composable

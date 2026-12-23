@@ -15,8 +15,13 @@ internal fun validAccountKey(key: String) = key == FIRST_ACCOUNT || slot.matches
 private class AccountContext(val root: Context, val key: String) : ContextWrapper(root) {
     override fun getApplicationContext(): Context = this
 
+    private fun preferenceName(name: String) = if (name == "appearance") name else "$name.$key"
+
     override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
-        root.getSharedPreferences(if (name == "appearance") name else "$name.$key", mode)
+        root.getSharedPreferences(preferenceName(name), mode)
+
+    override fun deleteSharedPreferences(name: String): Boolean =
+        root.deleteSharedPreferences(preferenceName(name))
 }
 
 private val Context.accountRoot get() = (applicationContext as? AccountContext)?.root ?: applicationContext

@@ -219,7 +219,7 @@ internal fun MessageSearchScreen(
                 items(state.posts, key = { it.id }) { post ->
                     val channel = channels[post.channelId] ?: return@items
                     val title = channel.peerId?.let { directory.names[it] ?: state.names[it] } ?: channel.displayTitle(ui)
-                    val author = post.authorOverride.ifBlank {
+                    val author = post.displayAuthor {
                         if (post.userId == directory.selfId) ui.you
                         else directory.names[post.userId] ?: state.names[post.userId].orEmpty()
                     }

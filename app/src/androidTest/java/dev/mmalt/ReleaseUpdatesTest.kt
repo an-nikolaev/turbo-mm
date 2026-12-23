@@ -145,9 +145,9 @@ class ReleaseUpdatesTest {
         val restoration = beginInstall(saveOnly = true)
         launched(0, Intent.ACTION_CREATE_DOCUMENT)
         restoration.emulateSavedInstanceStateRestore()
-        val export = File.createTempFile("export-", ".apk", cached.parentFile)
+        val export = File.createTempFile("export-", ".apk", File(context.cacheDir, "picker-fixtures").apply { mkdirs() })
         try {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.attachments", export)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.pickerfixtures", export)
             compose.runOnIdle {
                 val result = Intent().setData(uri)
                 assertTrue(owner.activityResultRegistry.dispatchResult(launches.first().first, Activity.RESULT_OK, result))
@@ -158,6 +158,19 @@ class ReleaseUpdatesTest {
             assertEquals(1, downloads.get())
             assertEquals(2, checks.get())
         } finally { export.delete() }
+    }
+
+    @Test fun savingRejectsPrivateDestinationBeforeOpeningOrTruncatingIt() {
+        beginInstall(saveOnly = true)
+        launched(0, Intent.ACTION_CREATE_DOCUMENT)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.attachments", cached)
+        compose.runOnIdle {
+            assertTrue(owner.activityResultRegistry.dispatchResult(launches.first().first,
+                Activity.RESULT_OK, Intent().setData(uri)))
+        }
+        compose.waitUntil(5000) { compose.onAllNodesWithTag("release-failed").fetchSemanticsNodes().isNotEmpty() }
+        assertArrayEquals(bytes, cached.readBytes())
+        assertEquals(1, checks.get())
     }
 
     @Test fun badSignaturePreventsEvenRequestingPermission() {

@@ -116,7 +116,10 @@ internal fun UploadPicker(
     val selected: (List<Uri>) -> Unit = { uris ->
         val photos = pickingPhotos
         pickingPhotos = false
-        if (uris.isNotEmpty() && !(if (photos) preview(uris) else add(uris))) {
+        // Check the whole selection before preview, thumbnail reads or automatic upload.
+        // The editor may later supply a trusted, private copy directly to the upload queue.
+        val accept = if (photos) preview else add
+        if (uris.isNotEmpty() && (uris.any { !it.externalDocument() } || !accept(uris))) {
             val message = if (uris.distinct().size > remaining) {
                 ui.fileLabel("Up to $MAX_ATTACHMENTS files per message.", "В одном сообщении может быть до $MAX_ATTACHMENTS файлов.")
             } else {

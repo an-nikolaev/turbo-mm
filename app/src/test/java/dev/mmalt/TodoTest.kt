@@ -24,6 +24,18 @@ class TodoTest {
         assertEquals(expected.toInstant().toEpochMilli(), todoTomorrow(now))
     }
 
+    @Test fun reopeningAfterTheDeadlinePassedInTheEditorClearsOnlyTheExpiredReminder() {
+        val completed = row.toggle(4000)
+        val reopened = completed.edit("changed", completed.dueAt, now = 5000)
+        assertFalse(reopened.done)
+        assertEquals(0L, reopened.dueAt)
+        assertNotEquals(completed.key, reopened.key)
+        assertTrue(listOf(reopened).pendingReminders(emptySet()).isEmpty())
+        assertEquals(6000L, completed.edit("changed", 6000, now = 5000).dueAt)
+        assertEquals(row.key, row.edit("changed", 5000, now = 5000).key)
+        assertEquals(5000L, row.edit("changed", 5000, now = 5000).dueAt)
+    }
+
     @Test fun onlyPendingRemindersAreScheduledAndReschedulingInvalidatesOldTap() {
         val completed = row.toggle(4000)
         val tomorrow = row.edit("", 8000)

@@ -13,11 +13,11 @@
 
 ## Библиотеки Android
 
-[Перечень 83 зависимостей](third_party/android-runtime.txt) содержит координаты Maven и лицензии библиотек из [конфигурации приложения](app/build.gradle.kts), включая транзитивные зависимости. Инструменты сборки и тестовые зависимости в перечень не входят. При обновлении библиотек следует сверять версии и лицензии.
+[Перечень 84 зависимостей](third_party/android-runtime.txt) содержит координаты Maven и лицензии библиотек из [конфигурации приложения](app/build.gradle.kts), включая транзитивные зависимости. В частности, Jetpack использует Kotlin Serialization. Инструменты сборки и тестовые зависимости в перечень не входят. При обновлении библиотек следует сверять версии и лицензии.
 
 | Компонент | Версии | Лицензия |
 | --- | --- | --- |
-| [AndroidX](https://developer.android.com/jetpack/androidx) | Compose 1.10.5, Material 3 1.4.0, Activity 1.12.3, Browser 1.10.0, Lifecycle 2.10.0, Room 2.8.4 | [Apache-2.0](third_party/Apache-2.0.txt) |
+| [AndroidX](https://developer.android.com/jetpack/androidx) | Compose 1.10.5, Material 3 1.4.0, Activity 1.12.3, Browser 1.10.0, ExifInterface 1.4.2, Lifecycle 2.10.0, Room 2.8.4 | [Apache-2.0](third_party/Apache-2.0.txt) |
 | [Kotlin](https://github.com/JetBrains/kotlin), [Coroutines](https://github.com/Kotlin/kotlinx.coroutines), [Serialization](https://github.com/Kotlin/kotlinx.serialization) | 2.2.21, 1.10.2, 1.7.3 | [Apache-2.0](third_party/Apache-2.0.txt) |
 | [OkHttp](https://github.com/square/okhttp), [Okio](https://github.com/square/okio) | 5.3.2, 3.16.4 | [Apache-2.0](third_party/Apache-2.0.txt) |
 | [commonmark-java](https://github.com/commonmark/commonmark-java/tree/commonmark-parent-0.33.0) с расширениями таблиц и зачёркивания GFM | 0.33.0 | [BSD-2-Clause](third_party/commonmark-java-BSD-2-Clause.txt) |

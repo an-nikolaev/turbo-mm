@@ -14,7 +14,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.time.LocalDate
 
-internal data class MentionHit(val post: ChatPost, val key: String, val preview: String, val start: Int)
+internal data class MentionHit(val post: ChatPost, val key: String, val preview: String, val start: Int, val cached: Boolean = false)
 internal data class MentionsState(
     val hits: List<MentionHit> = emptyList(),
     val names: Map<String, String> = emptyMap(),
@@ -166,8 +166,10 @@ internal class MentionsReader(
         if (current.sync.refreshing || local?.isActive == true) edits[id] = text to (attachments ?: edits[id]?.second)
         current = current.copy(hits = current.hits.mapNotNull { hit ->
             val post = hit.post
-            if (post.id == id && post.channelId == channel) keys?.hit(post.applyEdit(text, attachments))
-            else hit
+            if (post.id != id || post.channelId != channel) return@mapNotNull hit
+            keys?.hit(post.applyEdit(text, attachments))?.takeIf {
+                current.recentQuery == null || current.localPreview || it.key.equals(current.handle, true)
+            }?.copy(cached = hit.cached)
         })
     }
 
@@ -230,41 +232,81 @@ internal class MentionsReader(
                         else -> MentionKeys(JSONObject(api.get("/users/me")), self)
                     }
                 }
-                suspend fun fetch(recent: String?) = withContext(io) {
+                suspend fun fetch(recent: String?, broadIds: Set<String> = emptySet()) = withContext(io) {
                     val result = search.page(recent ?: rules.terms, page,
                         orSearch = recent == null && rules.hasKeywords, mentions = true)
                     val matches = result.posts.mapNotNull(rules::hit)
-                    result to if (recent == null) matches else matches.filter { it.key.equals(rules.handle, true) }
+                    result to if (recent == null) matches else matches.filter {
+                        it.key.equals(rules.handle, true) || it.post.id in broadIds
+                    }
                 }
                 var recent = current.recentQuery.takeIf { page > 0 }
                 val started = System.nanoTime()
-                var (result, hits) = fetch(recent)
+                fun bounded() = "${rules.handle} after:${LocalDate.now().minusDays(30)}"
+                var (result, hits) = try {
+                    fetch(recent)
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    if (page != 0 || !e.isSearchTimeout()) throw e
+                    recent = bounded()
+                    fetch(recent)
+                }
+                // A fast server can race the small local preview. Reconcile both snapshots
+                // before replacing it, including when the server returned some older hits.
+                local?.join()
+                currentCoroutineContext().ensureActive()
                 fun reconcile(batch: SearchPage, candidates: List<MentionHit>) {
                     batch.deletedIds.forEach(::hidePost)
                     val matchingIds = candidates.mapTo(hashSetOf()) { it.post.id }
                     val rejected = batch.posts.mapNotNullTo(hashSetOf<String>()) { it.id.takeUnless(matchingIds::contains) }
                     if (rejected.isNotEmpty()) current = current.copy(hits = current.hits.filterNot { it.post.id in rejected })
                 }
+                fun newerDirect(server: List<MentionHit>, cutoff: Long? = null): List<MentionHit> {
+                    val newest = cutoff ?: server.maxOfOrNull { it.post.createdAt } ?: return emptyList()
+                    return current.hits.filter { it.key.equals(rules.handle, true) && it.post.createdAt > newest &&
+                        server.none { remote -> remote.post.id == it.post.id } }
+                }
+                if (current.handle.isNotEmpty() && !current.handle.equals(rules.handle, true)) {
+                    current = current.copy(hits = emptyList(), localPreview = false)
+                }
                 reconcile(result, hits)
-                if (page == 0 && visible(hits, rules).isEmpty()) {
-                    // A database search can report an empty HTTP 200 even when its SQL timed out.
-                    // Try the complete handle with a bounded date range, without broad keyword ORs.
-                    local?.join()
-                    reconcile(result, hits)
-                    if (current.hits.isNotEmpty() || System.nanoTime() - started >= 8_000_000_000L) {
-                        val query = "${rules.handle} after:${LocalDate.now().minusDays(30)}"
-                        val (subset, matches) = fetch(query)
-                        reconcile(subset, matches)
-                        if (visible(matches, rules).isNotEmpty()) {
-                            result = subset
-                            hits = matches
-                            recent = query
+                var broadCutoff: Long? = null
+                if (page == 0 && recent == null) {
+                    val broad = visible(hits, rules)
+                    // SQL timeouts can also look like empty HTTP 200 responses. A lagging
+                    // keyword index can return older hits while missing recent direct mentions.
+                    val retryEmpty = broad.isEmpty() && (current.hits.isNotEmpty() || System.nanoTime() - started >= 8_000_000_000L)
+                    if (retryEmpty || newerDirect(broad).isNotEmpty()) {
+                        val query = bounded()
+                        val broadIds = broad.mapTo(hashSetOf()) { it.post.id }
+                        val extra = try {
+                            fetch(query, broadIds)
+                        } catch (e: IOException) {
+                            currentCoroutineContext().ensureActive()
+                            if (broad.isEmpty() || e is ChatHttpException && (e.status == 401 || e.status == 403)) throw e
+                            null // A failed supplement must not hide valid primary results.
+                        }
+                        if (extra != null) {
+                            val (subset, matches) = extra
+                            reconcile(subset, matches)
+                            if (broad.isEmpty() && visible(matches, rules).isNotEmpty()) {
+                                result = subset
+                                hits = matches
+                                recent = query
+                            } else if (broad.isNotEmpty()) {
+                                // Preserve the broad cursor, but a second copy of a post may
+                                // already be edited. Its newer body wins even if no longer a hit.
+                                val newest = broad.maxOf { it.post.createdAt }
+                                broadCutoff = newest
+                                val checked = subset.posts.mapTo(hashSetOf()) { it.id }
+                                hits = matches.filter { it.post.createdAt > newest || it.post.id in broadIds } +
+                                    hits.filterNot { it.post.id in checked }
+                            }
                         }
                     }
                 }
                 currentCoroutineContext().ensureActive()
-                local?.cancel()
-                val fresh = visible(hits, rules)
+                val fresh = visible(hits, rules).filter { recent == null || it.key.equals(rules.handle, true) }
                 if (fresh.isEmpty() && current.hits.isNotEmpty() && (page == 0 || current.localPreview)) {
                     // A page of partial-name matches is not the end. Start a new cursor for this query,
                     // even if the prior search had already advanced several pages.
@@ -272,7 +314,8 @@ internal class MentionsReader(
                     firstId = result.firstId
                     firstPage = emptyList()
                     keys = rules
-                    current = current.copy(sync = SyncState(), noServerMatches = !more, recentQuery = recent,
+                    // An earlier keyword page is a preview, not part of a direct-only cursor.
+                    current = current.copy(sync = SyncState(), localPreview = true, noServerMatches = !more, recentQuery = recent,
                         handle = rules.handle, next = if (more) page + 1 else null)
                     return@launch
                 }
@@ -283,8 +326,11 @@ internal class MentionsReader(
                     previous?.terms == rules.terms && current.recentQuery == recent && ids == firstPage
                 val rows = when {
                     page > 0 && !current.localPreview -> current.hits + fresh
-                    unchanged -> fresh + current.hits.filterNot { it.post.id in firstPage }
-                    else -> fresh
+                    else -> {
+                        val retained = newerDirect(fresh, broadCutoff).map { it.copy(cached = true) }
+                        val tail = if (unchanged) current.hits.filterNot { it.cached || it.post.id in firstPage } else emptyList()
+                        (retained + fresh).sortedByDescending { it.post.createdAt } + tail
+                    }
                 }.distinctBy { it.post.id }
                 val next = when {
                     unchanged -> current.next

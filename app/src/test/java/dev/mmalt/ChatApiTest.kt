@@ -19,6 +19,25 @@ class ChatApiTest {
     private val second = "e".repeat(26)
     private val third = "f".repeat(26)
 
+    @Test fun desktopAlbumSortsByUploadTimeThenNumericNameWithoutChangingLocalOrWireOrder() {
+        fun photo(id: String, time: Long, name: String) = JSONObject().put("id", id)
+            .put("mime_type", "image/jpeg").put("create_at", time).put("name", name)
+        val metadata = JSONArray().put(photo(third, 30, "image1.jpg")).put(photo(second, 20, "image10.jpg"))
+            .put(photo(first, 20, "image2.jpg")).put(photo(peer, 1, "hidden.jpg"))
+        val wire = listOf(second, first, third)
+        val row = JSONObject().put("create_at", 100L).put("user_id", me)
+            .put("metadata", JSONObject().put("files", metadata)).put("file_ids", JSONArray(wire))
+        val post = row.toPost(me, channel)
+        assertEquals(listOf(first, second, third), post.imageIds)
+        val saved = ThreadPage(listOf(ThreadEntry(post))).serialize()
+        assertEquals(post.imageIds, parseCachedThread(saved, setOf(channel), me).rows.single().post.imageIds)
+        assertEquals(wire, post.orderedImages(mapOf(me to SentAlbum(channel, me, wire))))
+        assertEquals(wire, row.receiptFiles()?.toList())
+        assertEquals(listOf(third, second, first), row.filesInDisplayOrder(wire.toSet(), desktop = false).keys.toList())
+        metadata.getJSONObject(2).remove("create_at")
+        assertEquals(listOf(third, second, first), row.toPost(me, channel).imageIds)
+    }
+
     @Test fun photoOrderFollowsMetadataWithinVisibleIdsAndSurvivesThreadCache() {
         fun photo(id: String) = JSONObject().put("id", id).put("mime_type", "image/jpeg")
         val metadata = JSONArray().put(photo(third)).put(photo(peer))

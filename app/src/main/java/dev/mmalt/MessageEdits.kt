@@ -62,8 +62,11 @@ internal class MattermostEdits(private val token: String, private val execute: s
             file?.toAttachment() ?: edit.post.files.firstOrNull { it.id == id } ?: Attachment(id, "")
         }
         return edit.copy(original = text, text = text, busy = false, originalIds = ordered?.keys?.toList(), files = files,
-            originalWireIds = ids?.toList())
+            originalWireIds = ids?.toList(), originalMetadataIds = ids?.let { row.metadataOrder(it) })
     }
+
+    private fun JSONObject.metadataOrder(ids: Set<String>): List<String>? =
+        filesInDisplayOrder(ids, desktop = false).takeIf { it.values.none { file -> file == null } }?.keys?.toList()
 
     // A partial or redacted list cannot safely replace all the attachments on a post.
     private fun JSONObject.editFileIds(): Set<String>? {
@@ -91,8 +94,11 @@ internal class MattermostEdits(private val token: String, private val execute: s
         val moved = ids != retained + added || edit.beforeReorder?.let { it != edit.files } == true
         val currentIds = existing.toList()
         val originalIds = edit.originalWireIds ?: edit.originalIds
-        val alreadyMoved = currentIds == ids && currentIds != originalIds ||
-            current.filesInDisplayOrder(existing).let { it.values.none { file -> file == null } && it.keys.toList() == ids }
+        // A drag from desktop or local album order may land on the original metadata order.
+        // Its presence alone cannot confirm a write when file_ids still disagree.
+        val matchedBefore = edit.originalMetadataIds == ids
+        val alreadyMoved = (currentIds == ids && currentIds != originalIds) ||
+            ((!matchedBefore || currentIds == ids) && current.metadataOrder(existing) == ids)
         var result = when {
             existing == expected && text == edit.text && (!moved || alreadyMoved || added.isNotEmpty()) -> current
             existing != edit.originalIds.toSet() || text != edit.original -> throw EditConflict()
@@ -113,11 +119,15 @@ internal class MattermostEdits(private val token: String, private val execute: s
             val files = result.editFileIds()
             if (caption == edit.text && files == expected) {
                 // IDs alone prove membership, but the gallery also needs the image metadata.
-                val ordered = result.filesInDisplayOrder(files)
+                val ordered = result.filesInDisplayOrder(files, desktop = !moved)
                 val complete = if (files.isEmpty()) result.optJSONArray("file_ids") != null || attempt > 0
                     else ordered.values.none { it == null }
-                if (moved && ordered.keys.toList() != ids) {
-                    if (attempt == 2) throw EditOrderRejected(fromResponse(result, edit, ordered.keys))
+                if (moved && (ordered.keys.toList() != ids || matchedBefore && files.toList() != ids)) {
+                    // Rejection discards the local album. Show exactly what a fresh read would.
+                    if (attempt == 2) {
+                        val display = result.filesInDisplayOrder(files)
+                        throw EditOrderRejected(fromResponse(result, edit, display.keys))
+                    }
                 } else if (complete || attempt == 2) return fromResponse(result, edit, ordered.keys)
             } else if (attempt == 2 && caption == edit.text) throw EditFilesRejected()
         }
@@ -170,6 +180,7 @@ internal data class EditState(
     val conflict: Boolean = false, val filesRejected: Boolean = false, val orderRejected: Boolean = false,
     val beforeReorder: List<Attachment>? = null,
     val originalWireIds: List<String>? = null,
+    val originalMetadataIds: List<String>? = null,
 ) {
     val filesChanged get() = originalIds != null && files.map { it.id } != originalIds
     val canAttach get() = !busy && originalIds != null && files.size < MAX_ATTACHMENTS && !conflict

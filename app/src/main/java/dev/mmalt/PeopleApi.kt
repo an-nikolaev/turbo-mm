@@ -82,8 +82,8 @@ private fun JSONObject.person(): Person? {
     val id = label("id").takeIf(threadIdPattern::matches) ?: return null
     if (optLong("delete_at") != 0L) return null
     val username = label("username")
-    if (username.isBlank() || username.any { it.isWhitespace() || it.isISOControl() }) return null
-    val name = "${label("first_name")} ${label("last_name")}".trim().ifBlank { "@$username" }
+    if (username.isBlank() || username.any { it.isWhitespace() || it.isISOControl() || it.isBidiControl() }) return null
+    val name = "${label("first_name")} ${label("last_name")}".withoutBidiControls().trim().ifBlank { "@$username" }
     return Person(id, name, username, label("nickname"), label("position"), label("email"), optBoolean("is_bot"),
         userStatus(), showLastActive = showLastActive())
 }

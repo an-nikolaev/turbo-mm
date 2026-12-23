@@ -21,6 +21,7 @@ internal data class MarkdownSpan(
     val link: String? = null,
     val chatLink: ChatLink? = null,
     val customEmoji: String? = null,
+    val confirmLink: Boolean = false,
 )
 
 internal sealed interface MarkdownBlock {
@@ -72,7 +73,7 @@ private fun emoji(shortcode: String): String = when (shortcode) {
 
 internal fun safeUrl(value: String): HttpUrl? {
     if (!value.startsWith("https://", true) && !value.startsWith("http://", true)) return null
-    if (value.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return null
+    if (value.any { it.isWhitespace() || it.isISOControl() || it == '\\' || it.isBidiControl() }) return null
     val url = value.toHttpUrlOrNull() ?: return null
     return url.takeIf { it.username.isEmpty() && it.password.isEmpty() }
 }
@@ -147,7 +148,18 @@ private class MarkdownReader {
                     is Text -> inlineText(n.literal, style, inLink)
                     is Code -> add(style.copy(text = n.literal, code = true))
                     is SoftLineBreak, is HardLineBreak -> add(style.copy(text = "\n"))
-                    is Link -> appendChildren(n, style.withDestination(n.destination), depth + 1, true)
+                    is Link -> {
+                        val start = size
+                        val target = style.withDestination(n.destination)
+                        appendChildren(n, target, depth + 1, true)
+                        // A single visible hostname can span several bold, italic or code runs.
+                        if (target.link != null) {
+                            val label = subList(start, size).joinToString("") { it.text }
+                            if (needsLinkConfirmation(label, target.link)) {
+                                for (i in start until size) this[i] = this[i].copy(confirmLink = true)
+                            }
+                        }
+                    }
                     is Image -> {
                         // Use the alt text only. Network images come exclusively from authenticated attachments.
                         if (n.firstChild == null) add(style.copy(text = "🖼", italic = true))
@@ -162,6 +174,14 @@ private class MarkdownReader {
             }
         }
         appendChildren(node, MarkdownSpan(), 0, false)
+        // A direction override before a link can reorder its label too. Clean only
+        // this displayed paragraph, leaving the original message and emoji intact.
+        if (any { it.link != null || it.chatLink != null } && any { it.text.any(Char::isBidiControl) }) {
+            for (i in indices) {
+                val span = this[i]
+                this[i] = span.copy(text = span.text.withoutBidiControls(), confirmLink = span.link != null)
+            }
+        }
     }
 
     fun blocks(parent: Node, depth: Int = 0): List<MarkdownBlock> = parent.children().map { n ->

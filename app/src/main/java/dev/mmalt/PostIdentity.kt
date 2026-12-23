@@ -24,6 +24,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 // Older cache entries have the webhook name but no explicit flag.
 internal val ChatPost.fromIntegration get() = webhook || authorOverride.isNotBlank()
 
+// Keep raw integration names in storage and in bot action identity comparisons.
+internal inline fun ChatPost.displayAuthor(fallback: () -> String): String =
+    authorOverride.withoutBidiControls().ifBlank { fallback().withoutBidiControls() }
+
 @Composable
 internal fun BotBadge() {
     val colors = MaterialTheme.colorScheme

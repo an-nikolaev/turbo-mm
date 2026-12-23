@@ -92,6 +92,8 @@ internal class CustomEmojiReader(
     private var dirty = true
     private var needsSave = false
     private var loadedAt: Long? = null
+    private var failedAt: Long? = null
+    private var retryDelay = 0L
     private var connection: Any? = null
     private var covered = false
 
@@ -137,6 +139,8 @@ internal class CustomEmojiReader(
         if (live && connection == null) connection = Any()
         if (force) dirty = true
         if (request?.isActive == true) return
+        // A failed multi-page download must not restart on every foreground timer tick.
+        if (failedAt?.let { now() - it in 0 until retryDelay } == true) return
         // A live connection delivers additions and deletions immediately. A full scan
         // can span many pages, so only run an occasional safety check in between.
         val interval = if (live && covered) LIVE_REFRESH_INTERVAL else REFRESH_INTERVAL
@@ -156,9 +160,15 @@ internal class CustomEmojiReader(
                     when ((e as? ChatHttpException)?.status) {
                         401 -> { expired(); return@launch }
                         403, 501 -> CustomEmojiIndex.Empty
-                        else -> continue
+                        else -> {
+                            failedAt = now()
+                            retryDelay = (retryDelay * 2).coerceIn(120_000L, REFRESH_INTERVAL)
+                            return@launch
+                        }
                     }
                 }
+                failedAt = null
+                retryDelay = 0L
                 loadedAt = now()
                 // A reconnect during pagination can miss a change to an earlier page.
                 covered = startedOn != null && startedOn === connection
@@ -180,18 +190,25 @@ internal class CustomEmojiReader(
     private suspend fun fetch(): CustomEmojiIndex {
         val names = linkedMapOf<String, String>()
         var page = 0
+        var malformed = false
         do {
             val before = names.size
             val rows = JSONArray(http.request("/emoji?page=$page&per_page=$PAGE_SIZE&sort=name", null))
             for (i in 0 until rows.length()) {
-                val row = rows.getJSONObject(i)
-                if (row.optLong("delete_at") != 0L) continue
-                val id = row.getString("id")
-                val name = row.getString("name")
-                if (!emojiId.matches(id) || !emojiName.matches(name)) throw IOException("Invalid emoji metadata")
+                val row = rows.optJSONObject(i)
+                if (row != null && row.optLong("delete_at") != 0L) continue
+                val id = row?.opt("id") as? String
+                val name = row?.opt("name") as? String
+                if (id == null || name == null || !emojiId.matches(id) || !emojiName.matches(name)) {
+                    malformed = true
+                    continue
+                }
                 names[name] = id
             }
-            if (rows.length() < PAGE_SIZE) return CustomEmojiIndex(names)
+            if (rows.length() < PAGE_SIZE) {
+                if (malformed && names.isEmpty()) throw IOException("Invalid emoji catalog")
+                return CustomEmojiIndex(names)
+            }
             // Refuse a server that ignores pagination, without publishing an incomplete snapshot.
             if (names.size == before) throw IOException("Repeated emoji page")
             page++

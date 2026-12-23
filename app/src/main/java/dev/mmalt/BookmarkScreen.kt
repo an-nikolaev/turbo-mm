@@ -78,7 +78,7 @@ internal fun BookmarkScreen(
                 items(state.posts, key = { it.id }) { post ->
                     val channel = channels[post.channelId] ?: return@items
                     val title = channel.peerId?.let(directory.names::get) ?: channel.displayTitle(ui)
-                    val sender = post.authorOverride.ifBlank {
+                    val sender = post.displayAuthor {
                         if (post.userId == directory.selfId) ui.you else directory.names[post.userId].orEmpty()
                     }
                     val preview = markdownPreview(post.displayText(ui)).ifBlank {

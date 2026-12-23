@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -64,7 +65,7 @@ internal fun ChannelInfoBar(info: ChannelInfo) {
 private fun BookmarkStrip(bookmarks: List<ChannelBookmark>) {
     val colors = MaterialTheme.colorScheme
     val catalog = if (bookmarks.any { it.emoji.isNotBlank() }) emojiCatalog() else null
-    val open = rememberExternalLink()
+    val visit = rememberReviewedLink(bookmarks)
     val follow = LocalChatLink.current
     val reader = LocalAttachments.current
     var selected by remember { mutableStateOf<Attachment?>(null) }
@@ -74,17 +75,24 @@ private fun BookmarkStrip(bookmarks: List<ChannelBookmark>) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         items(bookmarks, key = { it.id }) { item ->
+            val url = item.linkUrl
+            val chat = when {
+                url == null -> null
+                url.startsWith('~') -> ChatLink.Channel(url.drop(1).lowercase())
+                else -> url.toHttpUrlOrNull()?.chatLink()
+            }
+            val inspect: (() -> Unit)? = if (url != null && chat == null) {
+                { visit(url, LinkAction.Inspect) }
+            } else null
             Row(
                 Modifier.heightIn(min = 40.dp).widthIn(max = 240.dp)
                     .clip(RoundedCornerShape(10.dp)).testTag("channel-bookmark-${item.id}")
-                    .clickable(enabled = reader != null || item.file == null, role = Role.Button) {
-                        val url = item.linkUrl
+                    .combinedClickable(enabled = reader != null || item.file == null, role = Role.Button,
+                        onLongClick = inspect) {
                         if (item.file != null) selected = item.file
-                        else if (url != null) {
-                            val chat = if (url.startsWith('~')) ChatLink.Channel(url.drop(1).lowercase())
-                                else url.toHttpUrlOrNull()?.chatLink()
-                            if (chat != null) follow(chat) else open(url)
-                        }
+                        else if (chat != null) follow(chat)
+                        else if (url != null) visit(url, if (needsLinkConfirmation(item.displayName, url))
+                            LinkAction.Confirm else LinkAction.Open)
                     }.padding(vertical = 4.dp)
                     .background(colors.surfaceContainerHigh, RoundedCornerShape(9.dp))
                     .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -105,7 +113,7 @@ private fun BookmarkStrip(bookmarks: List<ChannelBookmark>) {
                 } else Box(Modifier.widthIn(max = with(LocalDensity.current) { 28.sp.toDp() })) {
                     EmojiGlyph(name, glyph ?: fallback, custom, 16.dp, LocalMedia.current?.emojiAnimations)
                 }
-                Text(item.displayName, color = colors.onSurface, style = MaterialTheme.typography.labelLarge,
+                Text(item.displayName.withoutBidiControls(), color = colors.onSurface, style = MaterialTheme.typography.labelLarge,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }

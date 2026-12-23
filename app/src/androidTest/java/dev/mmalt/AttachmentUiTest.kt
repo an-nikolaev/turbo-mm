@@ -91,6 +91,25 @@ class AttachmentUiTest {
         }
     }
 
+    @Test fun savingRejectsInternalDestinationWithoutChangingIt() = runBlocking<Unit> {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val reader = AttachmentReader(scope, context, client, "test-only") {}
+        val destination = File.createTempFile("export-", ".txt",
+            File(context.cacheDir, "photo-edits").apply { mkdirs() })
+        try {
+            destination.writeText("original")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.attachments", destination)
+            reader.view(file, {}) { _, temp ->
+                val error = runCatching { reader.save(temp, uri) {} }.exceptionOrNull()
+                assertTrue(error is IllegalArgumentException)
+            }
+            assertEquals("original", destination.readText())
+        } finally {
+            scope.cancel()
+            destination.delete()
+        }
+    }
+
     private val photoKey = "turbo-test-${UUID.randomUUID()}"
     private data class Download(val uri: Uri, val name: String, val folder: String, val pending: Boolean)
 

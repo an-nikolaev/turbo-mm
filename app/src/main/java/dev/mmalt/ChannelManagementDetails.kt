@@ -96,7 +96,7 @@ internal fun ChannelDetails(panel: ChannelPanel.Info, manager: ChannelManager, d
         0 -> ChannelMembers(channel, directory.selfId, manager)
         1 -> ChannelPages<ChatPost>(manager, ui.channelText("Нет закреплённых сообщений", "No pinned messages"),
             { it.id }, { pins(panel.id) }) { row ->
-            val name = row.authorOverride.ifBlank {
+            val name = row.displayAuthor {
                 if (row.userId == directory.selfId) ui.you else directory.names[row.userId].orEmpty()
             }
             Column(Modifier.fillMaxWidth().testTag("pin-${row.id}").clickable {

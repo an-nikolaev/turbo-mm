@@ -109,6 +109,14 @@ class MessageEditsTest {
             Attachment(it, "photo.jpg").toJson().put("mime_type", "image/jpeg")
         })))
 
+    private fun timedPhotos(wire: List<String>, metadata: List<String>): JSONObject {
+        val byTime = listOf(root, channel, me)
+        val row = photos("old", metadata.reversed()).put("file_ids", JSONArray(wire))
+        val files = row.getJSONObject("metadata").getJSONArray("files")
+        metadata.forEachIndexed { i, id -> files.getJSONObject(i).put("create_at", 1 + byTime.indexOf(id)) }
+        return row
+    }
+
     private class Albums : SentAlbumStore {
         override val sentAlbums = MutableStateFlow(emptyMap<String, SentAlbum>())
         var writes = 0
@@ -241,6 +249,72 @@ class MessageEditsTest {
         assertNull(editor.state.value)
         assertEquals(moved, api.saveFiles(edit).imageIds)
         assertEquals(listOf("GET", "GET", "PUT", "GET"), methods)
+    }
+
+    @Test fun draggingIntoPreexistingMetadataOrderStillWritesAndChecksWireOrder() = runTest {
+        val wire = listOf(root, channel, me)
+        val target = listOf(me, root, channel)
+        for (accept in listOf(true, false)) {
+            val methods = mutableListOf<String>()
+            var current = wire
+            val api = MattermostEdits("fake") { request ->
+                methods += request.method
+                if (request.method == "PUT") {
+                    val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+                    assertEquals(target, body.receiptFiles()?.toList())
+                    if (accept) current = target
+                }
+                timedPhotos(current, target).toString()
+            }
+            val loaded = api.load(EditState(post, me))
+            assertEquals(wire, loaded.originalIds)
+            val edit = loaded.copy(files = listOf(loaded.files.last()) + loaded.files.dropLast(1))
+            if (accept) {
+                assertEquals(target, api.saveFiles(edit).imageIds)
+                assertEquals(target, api.saveFiles(edit).imageIds)
+                assertEquals(listOf("GET", "GET", "PUT", "GET"), methods)
+            } else {
+                val error = runCatching { api.saveFiles(edit) }.exceptionOrNull()
+                assertEquals(wire, (error as EditOrderRejected).updated.imageIds)
+                assertEquals(listOf("GET", "GET", "PUT", "GET", "GET"), methods)
+            }
+        }
+    }
+
+    @Test fun changedMetadataCanStillConfirmAnInterruptedDragWithStableWireIds() = runTest {
+        val wire = listOf(root, channel, me)
+        val target = listOf(me, root, channel)
+        var reads = 0
+        val api = MattermostEdits("fake") { request ->
+            assertEquals("GET", request.method)
+            timedPhotos(wire, if (++reads == 1) wire else target).toString()
+        }
+        val edit = api.load(EditState(post, me))
+        assertEquals(target, api.saveFiles(edit.copy(files = listOf(edit.files.last()) + edit.files.dropLast(1))).imageIds)
+        assertEquals(2, reads)
+    }
+
+    @Test fun rejectedDragRestoresDesktopOrderAndClearsTheLocalAlbum() = runTest {
+        val wire = listOf(root, channel, me)
+        val metadata = listOf(me, root, channel)
+        val album = SentAlbum(channel, me, listOf(root, me, channel))
+        val albums = Albums()
+        albums.sentAlbums.value = mapOf(id to album)
+        val api = MattermostEdits("fake") { timedPhotos(wire, metadata).toString() }
+        var saved: ChatPost? = null
+        val editor = PostEditor(this, api, StandardTestDispatcher(testScheduler), {},
+            savedFiles = { saved = it }, albums = albums) { _, _ -> }
+        editor.open(post, me)
+        runCurrent()
+        val files = editor.state.value!!.files
+        assertEquals(album.fileIds, files.map { it.id })
+        editor.reorderFiles(id, listOf(files.last()) + files.dropLast(1))
+        editor.confirm()
+        advanceUntilIdle()
+        assertTrue(editor.state.value!!.orderRejected)
+        assertNull(albums.sentAlbums.value[id])
+        assertEquals(timedPhotos(wire, metadata).toPost(id, channel).imageIds, saved?.imageIds)
+        assertEquals(wire, saved?.imageIds)
     }
 
     @Test fun replacingThenDraggingPhotosReportsIgnoredOrderWithoutResubmittingFiles() = runTest {

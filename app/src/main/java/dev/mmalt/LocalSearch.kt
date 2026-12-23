@@ -3,16 +3,68 @@ package dev.mmalt
 import androidx.room.Embedded
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.yield
 import org.json.JSONException
+import org.json.JSONObject
 
 internal data class SearchRow(val cursor: Long, val ordinal: Long, @Embedded val post: ChatPost)
 internal data class LocalMatches(val posts: List<ChatPost>, val names: Map<String, String>)
+
+// Display names alone cannot resolve a typed in:@login after a cold start. Reuse
+// usernames from profile batches we already download, only for existing DMs.
+// This index is for local filtering only, never for opening a DM or sending a post.
+internal class DirectHandles(private val cache: FeatureCache) {
+    private val lock = Mutex()
+    @Volatile private var snapshot: Pair<String, Map<String, String>>? = null
+
+    fun known(owner: String, live: Map<String, String> = emptyMap()): Map<String, String> {
+        val saved = snapshot?.takeIf { it.first == owner }?.second.orEmpty()
+        if (saved.isEmpty()) return live
+        if (live.isEmpty()) return saved
+        val updated = live.values.toHashSet()
+        return saved.filterValues { it !in updated } + live
+    }
+
+    suspend fun update(directory: Directory, users: Map<String, String> = emptyMap()) {
+        val owner = directory.selfId
+        if (!threadIdPattern.matches(owner)) return
+        val peers = directory.channels.mapNotNullTo(hashSetOf()) { if (it.kind == ChannelKind.Direct) it.peerId else null }
+        val key = "direct-handles:$owner"
+        try {
+            lock.withLock {
+                val previous = snapshot?.takeIf { it.first == owner }?.second ?: run {
+                    val json = try { cache.read(key)?.let(::JSONObject) } catch (_: JSONException) { null }
+                    json?.let { data -> data.keys().asSequence().filter { it.isPersonalUsername() }
+                        .associateWith { data.optString(it) } }.orEmpty()
+                }
+                val next = previous.filterTo(linkedMapOf()) { (_, id) -> id in peers && id !in users }
+                for ((id, raw) in users) {
+                    val login = raw.lowercase()
+                    if (id in peers && login.isPersonalUsername()) next[login] = id
+                }
+                snapshot = owner to next
+                if (next != previous) cache.write(key, JSONObject(next).toString())
+            }
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+        }
+    }
+}
 
 internal class LocalQuery(query: String, private val directory: Directory, usernames: Map<String, String> = emptyMap(),
     private val type: SearchFileType = SearchFileType.Messages) {
     private val filters = Regex("\"[^\"]+\"|\\S+").findAll(query).map { it.value }.toList()
     private val channel = filters.firstOrNull { it.startsWith("in:", true) }?.drop(3)?.trimStart('~')
+    private val login = channel?.takeIf { it.startsWith('@') }?.drop(1)?.lowercase()
+    private val direct = when {
+        login.isNullOrBlank() -> null
+        login == directory.username.removePrefix("@").lowercase() -> directory.selfId
+        else -> usernames[login] ?: directory.names.entries.firstOrNull {
+            it.value.equals(channel, true) && it.key !in usernames.values
+        }?.key
+    }
     private val author = filters.firstOrNull { it.startsWith("from:", true) }?.drop(5)?.trimStart('@')
     private val authorId = author?.let {
         when {
@@ -36,8 +88,12 @@ internal class LocalQuery(query: String, private val directory: Directory, usern
             channel == null -> true
             channel.isBlank() -> false
             threadIdPattern.matches(channel) -> it.id == channel
-            channel.startsWith('@') -> it.peerId != null && (it.peerId == usernames[channel.drop(1).lowercase()] ||
-                directory.names[it.peerId].equals(channel, true))
+            login != null -> it.kind == ChannelKind.Direct && when {
+                login.isBlank() -> false
+                direct == directory.selfId -> it.generatedTitle == GeneratedTitle.Self
+                direct != null -> it.peerId == direct
+                else -> false
+            }
             else -> it.id == channel || it.slug.equals(channel, true) || it.title.equals(channel, true)
         }
     }.mapTo(mutableSetOf()) { it.id }

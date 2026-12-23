@@ -60,6 +60,9 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.54.1")
+                Text(ui.channelText("Фотографии с других устройств упорядочены как на компьютере. Если адрес ссылки отличается от видимого домена, приложение запросит подтверждение. Упоминания сохраняются на экране при задержках поиска.",
+                    "Photos from other devices follow desktop ordering. Links with mismatched domains ask for confirmation. Recent mentions stay visible when search is delayed."))
                 ReleaseHeading("0.54.0")
                 Text(ui.channelText("В настройках можно открыть список проблем на GitHub. Обсуждения публичные. Если нужен отчёт, сначала проверьте его в «Диагностике» и скопируйте вручную.",
                     "Open public GitHub issues from Settings. To include a report, review it in Diagnostics and copy it manually."))

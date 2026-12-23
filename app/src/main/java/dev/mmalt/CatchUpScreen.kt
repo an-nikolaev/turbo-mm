@@ -179,7 +179,7 @@ internal fun CatchUpCard(
                         else ui.channelText("Последние сообщения", "Latest messages"),
                         style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                     posts.forEach { post ->
-                        val author = post.authorOverride.ifBlank {
+                        val author = post.displayAuthor {
                             if (post.userId == directory.selfId) ui.you else
                                 directory.names[post.userId] ?: preview.timeline.names[post.userId] ?: ui.user
                         }

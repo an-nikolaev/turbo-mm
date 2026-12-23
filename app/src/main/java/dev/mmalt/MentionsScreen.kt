@@ -74,7 +74,8 @@ internal fun MentionsScreen(
                     label = { Text(ui.channelText("Только $handle", "Only $handle")) })
             }
             if (state.localPreview || state.recentQuery != null) {
-                Text(if (state.localPreview) ui.channelText("Из кеша недавних чатов", "Cached from recent chats")
+                Text(if (state.localPreview && state.fetchedAt != 0L) ui.channelText("Предыдущие результаты из кеша", "Cached previous results")
+                    else if (state.localPreview) ui.channelText("Из кеша недавних чатов", "Cached from recent chats")
                     else ui.channelText("Прямые упоминания за 30 дней", "Direct mentions from the last 30 days"),
                     Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -99,7 +100,7 @@ internal fun MentionsScreen(
                         val post = hit.post
                         val channel = channels[post.channelId] ?: return@items
                         val title = channel.peerId?.let { directory.names[it] ?: state.names[it] } ?: channel.displayTitle(ui)
-                        val name = post.authorOverride.ifBlank {
+                        val name = post.displayAuthor {
                             if (post.userId == directory.selfId) ui.you
                             else directory.names[post.userId] ?: state.names[post.userId] ?: ui.user
                         }
@@ -111,6 +112,7 @@ internal fun MentionsScreen(
                                 Text(name, color = colors.onBackground, fontWeight = FontWeight.SemiBold,
                                     style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 val details = listOfNotNull(title, channel.teamName.ifBlank { null },
+                                    if (hit.cached) ui.channelText("Из кеша", "Cached") else null,
                                     if (post.reply) ui.threadReply else null, localTime(post.createdAt).format(mentionDate))
                                 Text(details.joinToString(" · "), color = colors.onSurfaceVariant,
                                     style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
