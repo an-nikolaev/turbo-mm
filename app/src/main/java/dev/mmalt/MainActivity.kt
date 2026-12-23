@@ -2,6 +2,7 @@ package dev.mmalt
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -145,12 +146,17 @@ class MainActivity : ComponentActivity() {
         if (!login.begin(address, method)) return
         try {
             // A regular Custom Tab would require a global deep-link handler. Do not fall back to it.
-            if (!CustomTabsClient.isAuthTabSupported(this, CHROME)) {
+            // Resolve a generic scheme without exposing the server URL to other apps.
+            val web = Intent(Intent.ACTION_VIEW, "https://".toUri()).addCategory(Intent.CATEGORY_BROWSABLE)
+            val preferred = packageManager.resolveActivity(web, PackageManager.MATCH_DEFAULT_ONLY)
+                ?.activityInfo?.packageName
+            val browser = authBrowser(preferred, CHROME) { CustomTabsClient.isAuthTabSupported(this, it) }
+            if (browser == null) {
                 login.browserResult(null, LoginPhase.BrowserUnavailable)
                 return
             }
             val tab = AuthTabIntent.Builder().build()
-            tab.intent.setPackage(CHROME)
+            tab.intent.setPackage(browser)
             tab.launch(authTab, browserLoginUrl(login.address, method).toUri(), REDIRECT_SCHEME)
         } catch (_: ActivityNotFoundException) {
             login.browserResult(null, LoginPhase.BrowserUnavailable)
@@ -163,6 +169,12 @@ class MainActivity : ComponentActivity() {
         const val CHROME = "com.android.chrome"
     }
 }
+
+// Never pick the first app advertising a Custom Tabs service. Only the system's
+// chosen browser and the original Chrome fallback may receive the sign-in URL.
+internal fun authBrowser(preferred: String?, fallback: String, supports: (String) -> Boolean): String? =
+    listOfNotNull(preferred?.takeUnless { it.isBlank() || it == "android" }, fallback)
+        .distinct().firstOrNull(supports)
 
 @Composable
 internal fun LoginRoute(login: LoginViewModel, phase: LoginPhase, openBrowser: (String, BrowserLogin) -> Unit) {

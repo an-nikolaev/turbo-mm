@@ -145,7 +145,7 @@ internal fun ChatTimeline(
     }
     if (active && onProgress != null && !state.contextView && ready &&
         (gap || !state.unreadIssue && !state.locatingUnread)) {
-        TrackChannelProgress(list, posts, offset, gap, folds, onProgress)
+        TrackChannelProgress(list, posts, offset, gap, onProgress)
     }
     if (canRead && head != null && !gap && !state.unreadIssue &&
         !state.locatingUnread && state.timelineSync == SyncState() && ready) {
@@ -318,7 +318,7 @@ internal fun RevealSentMessage(list: LazyListState, target: MessageTarget, posts
 @Composable
 private fun TrackChannelProgress(
     list: LazyListState, posts: List<ChatPost>, offset: Int, gap: Boolean,
-    folds: MessageFolds, progress: (List<ChatPost>) -> Unit,
+    progress: (List<ChatPost>) -> Unit,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val window = LocalWindowInfo.current
@@ -343,7 +343,7 @@ private fun TrackChannelProgress(
                 // Reverse layout measures offsets from the bottom of the viewport.
                 val fullySeen = layout.visibleItemsInfo.mapNotNull { row ->
                     val post = posts.getOrNull(row.index - offset)?.takeIf { it.id == row.key } ?: return@mapNotNull null
-                    post.takeIf { !folds.isCollapsed(it.id) && coverage.visible(it.id, row.size, row.offset, bottom, top) }
+                    post.takeIf { coverage.visible(it.id, row.size, row.offset, bottom, top) }
                 }
                 if (fullySeen != previous && fullySeen.isNotEmpty()) report(fullySeen)
                 previous = fullySeen

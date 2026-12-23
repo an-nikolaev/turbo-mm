@@ -144,7 +144,7 @@ internal fun ThreadScreen(
                 lastItem = headers + state.replies.size + pending.size - 1) { it.id }
             if (positioned && state.focusReply == null && !state.refreshing && state.issue == null &&
                 last != null && last.createdAt == state.readThrough) {
-                TrackRead(list, state.rootId, state.replies, headers, state.firstUnreadId, folds, onVisible, onRead)
+                TrackRead(list, state.rootId, state.replies, headers, state.firstUnreadId, onVisible, onRead)
             } else VisibleRows(list, state.replies.size, headers, onVisible)
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 LazyColumn(
@@ -215,7 +215,7 @@ internal fun FollowThreadKeyboard(list: LazyListState, ime: WindowInsets = Windo
 @Composable
 private fun TrackRead(
     list: LazyListState, root: String, replies: List<ChatPost>, headers: Int,
-    firstUnreadId: String?, folds: MessageFolds, onVisible: (IntRange) -> Unit, onRead: (String) -> Unit,
+    firstUnreadId: String?, onVisible: (IntRange) -> Unit, onRead: (String) -> Unit,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val window = LocalWindowInfo.current
@@ -242,15 +242,13 @@ private fun TrackRead(
                     val full = layout.visibleItemsInfo.mapNotNull { row ->
                         val index = row.index - headers
                         val reply = replies.getOrNull(index) ?: return@mapNotNull null
-                        if (folds.isCollapsed(reply.id)) return@mapNotNull null
                         if (row.key == reply.id && exposure.visible(reply.id, row.size, bottom - top,
                                 top - row.offset, bottom - row.offset)) replies.lastIndex - index else null
                     }
                     // Preserve fully exposed rows during a continuous scroll. A jump to a
                     // disjoint window must never turn skipped rows into read replies.
                     if (full.isNotEmpty()) {
-                        // A folded reply can split a viewport into several runs. Prefer the
-                        // one with the next unread reply, never bridge the hidden text.
+                        // Prefer the continuous run containing the next unread reply.
                         val start = full.indexOfFirst { it <= next }.coerceAtLeast(0)
                         var end = start
                         while (end < full.lastIndex && full[end + 1] == full[end] - 1) end++

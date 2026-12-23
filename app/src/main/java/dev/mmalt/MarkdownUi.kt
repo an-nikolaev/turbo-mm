@@ -110,13 +110,13 @@ internal fun MarkdownSingleLine(text: String) {
 }
 
 @Composable
-internal fun MarkdownMessage(text: String, edited: Boolean = false) {
+internal fun MarkdownMessage(text: String, edited: Boolean = false, preview: Boolean = false) {
     val parsed = document(text)
     val colors = MaterialTheme.colorScheme
     val body: @Composable () -> Unit = {
         if (parsed == null) {
-            Text(text, color = colors.onBackground, style = MaterialTheme.typography.bodyLarge)
-        } else MarkdownBlocks(parsed.blocks)
+            Text(if (preview) text.foldPrefix() else text, color = colors.onBackground, style = MaterialTheme.typography.bodyLarge)
+        } else MarkdownBlocks(if (preview) remember(parsed) { parsed.blocks.foldBlocks() } else parsed.blocks)
     }
     if (text.isNotEmpty()) {
         if (LocalPostActions.current == null) SelectionContainer { body() } else body()

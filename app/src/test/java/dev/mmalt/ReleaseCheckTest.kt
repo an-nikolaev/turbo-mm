@@ -20,7 +20,8 @@ class ReleaseCheckTest {
         assertTrue(release.url.toHttpUrl().isReleaseHost())
         for (url in listOf("http://github.com/", "https://github.com.example.org/", "https://github.com:444/",
             "https://x@github.com/")) assertFalse(url.toHttpUrl().isReleaseHost())
-        for (bad in listOf(sample.replace("false", "true"), sample.replace("v0.", "v../0."),
+        for (bad in listOf(sample.replace(PROJECT_PAGE, "https://github.com/example/turbo-mm"),
+            sample.replace("false", "true"), sample.replace("v0.", "v../0."),
             sample.replace("0.100.1", "0.100.1-rc"), sample.replace("github.com", "example.org"),
             sample.replace("sha256:", "sha1:"), sample.replace("size\":3", "size\":999999999"))) {
             assertThrows(IllegalArgumentException::class.java) { parsePublicRelease(bad) }

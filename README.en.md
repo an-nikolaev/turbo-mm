@@ -27,7 +27,7 @@ The screenshots use fictional conversations. The interface supports English and 
 
 1. Download the APK and `SHA256SUMS` from the **same** [GitHub release](https://github.com/iBljad/turbo-mm/releases). [Verify the APK](#verify-and-update) before opening it, or build it yourself.
 2. Enter the HTTPS base URL for your Mattermost installation, such as `chat.example.org` or `https://example.org/chat`. Include the deployment path if there is one. Omit the team, channel, query and fragment. Check the displayed address before entering credentials.
-3. Choose an available sign-in method. SAML and OpenID Connect require mobile sign-in on the server and a Chrome version with Auth Tab support. For password sign-in, use the email address, username or LDAP identifier offered by your server. If prompted, enter the six-digit code from your authenticator. Set up MFA in the web client first.
+3. Choose an available sign-in method. SAML and OpenID Connect require mobile sign-in on the server and a browser with Auth Tab support. Turbo MM tries your default browser first, then Chrome. If neither supports Auth Tab, set a compatible browser as your default. For password sign-in, use the email address, username or LDAP identifier offered by your server. If prompted, enter the six-digit code from your authenticator. Set up MFA in the web client first.
 
 If the client cannot read the public sign-in settings, you can try SAML manually. Password sign-in requires confirmation from the server. OpenID Connect requires the server’s generic OpenID Connect option. Separate Google, GitLab and Microsoft 365 sign-in buttons are unsupported.
 

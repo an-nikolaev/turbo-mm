@@ -17,8 +17,10 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-internal const val RELEASES_PAGE = "https://github.com/iBljad/turbo-mm/releases"
-private const val RELEASE_API = "https://api.github.com/repos/iBljad/turbo-mm/releases/latest"
+private const val RELEASE_REPOSITORY = "iBljad/turbo-mm"
+internal const val PROJECT_PAGE = "https://github.com/$RELEASE_REPOSITORY"
+internal const val RELEASES_PAGE = "$PROJECT_PAGE/releases"
+private const val RELEASE_API = "https://api.github.com/repos/$RELEASE_REPOSITORY/releases/latest"
 private const val MAX_APK_BYTES = 80L * 1024 * 1024
 private val stableVersion = Regex("""(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}""")
 

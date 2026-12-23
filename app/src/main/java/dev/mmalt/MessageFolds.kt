@@ -8,6 +8,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -31,26 +32,19 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-/** One per list. Measurement and the exposure tracker both run on the UI thread. */
+/** The row's measured height determines read progress in both folded and expanded states. */
 internal class MessageFolds(private val list: LazyListState) {
     val selection = MessageSelection()
     private val expanders = mutableMapOf<String, () -> Boolean>()
-    private val collapsed = mutableSetOf<String>()
     private var paddedFor: String? = null
     var extraTopPx by mutableIntStateOf(0)
         private set
-
-    fun isCollapsed(id: String) = id in collapsed
 
     fun expand(id: String) = expanders[id]?.invoke() == true
 
     fun register(id: String, expand: () -> Boolean): () -> Unit {
         expanders[id] = expand
         return { expanders.remove(id, expand) }
-    }
-
-    fun measured(id: String, clipped: Boolean) {
-        if (clipped) collapsed += id else collapsed -= id
     }
 
     fun retainThreadAnchor(root: ChatPost?, replies: List<ChatPost>) {
@@ -96,6 +90,7 @@ internal class MessageFolds(private val list: LazyListState) {
 private class MessageMeasure {
     var hidden by mutableIntStateOf(-1)
     var clipped by mutableStateOf(false)
+    var fullDelta by mutableIntStateOf(-1)
 }
 
 private val foldMask = Brush.verticalGradient(.87f to Color.Transparent, 1f to Color.Black)
@@ -115,41 +110,61 @@ internal fun CollapsibleMessage(post: ChatPost, folds: MessageFolds) {
     var expanded by rememberSaveable(post.id) { mutableStateOf(false) }
     val ui = LocalStrings.current
     val measured = remember(post.id) { MessageMeasure() }
+    val large = post.text.length > FOLD_CHARS
+    var preparing by remember(post.id, post.text) { mutableStateOf(false) }
+    var needsFullMeasure by remember(post.id, post.text) { mutableStateOf(false) }
+    val preview = large && !expanded && !preparing && !needsFullMeasure
+    // Reverse lists need the exact increase in height before moving the anchor.
+    // Pay for that measurement on demand, while still drawing the clipped row.
+    fun expand(): Boolean {
+        if (expanded || preparing || measured.hidden <= 0) return false
+        if (large) {
+            measured.fullDelta = -1
+            preparing = true
+        } else {
+            folds.anchor(post.id, measured.hidden)
+            expanded = true
+        }
+        return true
+    }
+    if (preparing && measured.fullDelta >= 0) LaunchedEffect(post.id, post.text) {
+        folds.anchor(post.id, measured.fullDelta)
+        expanded = true
+        preparing = false
+    }
     // Changing list padding inside a child's measure pass leaves the old offset in that
     // layout. Release it after measurement, only when the expanded text actually fits.
     if (expanded && measured.hidden == 0) SideEffect { folds.releaseAnchor(post.id) }
-    DisposableEffect(folds, post.id) {
-        val unregister = folds.register(post.id) {
-            if (expanded || measured.hidden <= 0) false else {
-                folds.anchor(post.id, measured.hidden)
-                expanded = true
-                true
-            }
-        }
+    DisposableEffect(folds, post.id, post.text) {
+        val unregister = folds.register(post.id, ::expand)
         onDispose { unregister() }
     }
     val lineHeight = MaterialTheme.typography.bodyLarge.lineHeight
     val label = if (expanded) ui.collapse else ui.showMore
-    // Clip a single measured Markdown document. Cutting the source string breaks code
-    // fences, nested blocks and links. The control is laid out only if there is overflow.
+    // Always parse the intact source, including closing fences and link destinations.
     Layout(content = {
         Column(Modifier.foldEdge(measured).layout { measurable, constraints ->
             val body = measurable.measure(constraints)
             val limit = lineHeight.roundToPx() * 10
+            // A wide display or many zero-width characters can fit the whole prefix.
+            // Verify overflow on the full document before hiding the expand control.
+            if (preview && body.height <= limit) needsFullMeasure = true
             measured.hidden = (body.height - limit).coerceAtLeast(0)
+            if (preparing) measured.fullDelta = measured.hidden
             measured.clipped = !expanded && measured.hidden > 0
-            folds.measured(post.id, measured.clipped)
             layout(body.width, if (expanded) body.height else minOf(body.height, limit)) {
                 body.placeRelative(0, 0)
             }
-        }) { MessageContents(post) }
+        }) { MessageContents(post, preview = preview) }
         Text(
             label,
             Modifier.testTag("fold-${post.id}")
                 .semantics { stateDescription = if (expanded) ui.expanded else ui.collapsed }
                 .clickable(role = Role.Button) {
-                    folds.anchor(post.id, if (expanded) -measured.hidden else measured.hidden)
-                    expanded = !expanded
+                    if (expanded) {
+                        folds.anchor(post.id, -measured.hidden)
+                        expanded = false
+                    } else expand()
                 }
                 .padding(vertical = 14.dp),
             style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
@@ -166,8 +181,8 @@ internal fun CollapsibleMessage(post: ChatPost, folds: MessageFolds) {
 }
 
 @Composable
-internal fun MessageContents(post: ChatPost) {
+internal fun MessageContents(post: ChatPost, preview: Boolean = false) {
     val text = post.messageText(LocalStrings.current)
-    if (text.isNotEmpty() || post.edited) MarkdownMessage(text, post.edited)
+    if (text.isNotEmpty() || post.edited) MarkdownMessage(text, post.edited, preview)
     if (post.hasBotCards) BotCards(post)
 }

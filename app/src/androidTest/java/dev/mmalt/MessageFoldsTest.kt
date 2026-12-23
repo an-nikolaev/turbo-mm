@@ -2,6 +2,7 @@ package dev.mmalt
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -24,6 +25,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -39,6 +41,27 @@ class MessageFoldsTest {
 
     private fun top() = compose.onNodeWithTag("message-body-long")
         .assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+
+    @Test fun largeFoldMeasuresTheTailOnlyOnDemandAndKeepsTheTopInPlace() {
+        val message = (1..300).joinToString("\n") { "Synthetic log entry $it" }
+        readMarkdown(message)
+        val state = ChatState(directory = directory, selected = room,
+            timeline = Timeline(listOf(long.copy(text = message)), 100))
+        compose.setContent {
+            MaterialTheme { ChatTimeline(state, {}, {}, {}, {}, {}, {}, null, null) }
+        }
+        val fold = compose.onNodeWithTag("fold-long")
+        val tail = compose.onNodeWithText("Synthetic log entry 300", substring = true)
+        fold.assertIsDisplayed()
+        tail.assertDoesNotExist()
+        val y = top()
+        fold.performClick()
+        tail.assertExists()
+        assertEquals(y, top(), 1f)
+        compose.onNodeWithTag("timeline").performScrollToIndex(0)
+        fold.performClick()
+        tail.assertDoesNotExist()
+    }
 
     @Test fun foldedQuoteFadesIntoTheActualBackgroundAndExpandsWithoutAMask() {
         val quote = long.copy(text = (1..13).joinToString("\n") { "> Line $it" })
@@ -70,30 +93,60 @@ class MessageFoldsTest {
         }
     }
 
-    @Test fun shortConversationKeepsUnusedSpaceAboveAndDoesNotCountPreviewAsRead() {
+    @Test fun shortConversationReadsTheVisibleFoldAndKeepsUnusedSpaceAbove() {
         readMarkdown(text)
-        val state = ChatState(directory = directory, selected = room, timeline = Timeline(listOf(long), 100))
-        val seen = mutableSetOf<String>()
+        val badge = ChatBadge(unread = 1, lastViewedAt = 90)
+        val state = mutableStateOf(ChatState(directory = directory, selected = room,
+            timeline = Timeline(listOf(long), 100), unreadStart = badge))
+        val reads = mutableListOf<Pair<String, Boolean>>()
         val threads = mutableListOf<String>()
         compose.setContent {
             MaterialTheme {
-                ChatTimeline(state, {}, {}, {}, { threads += it }, {}, {}, null, { seen += it.map { row -> row.id } })
+                ChatTimeline(state.value, {}, {}, {}, { threads += it }, {}, {},
+                    onRead = { _, id, manual -> reads += id to manual },
+                    onProgress = { rows ->
+                        val before = state.value
+                        before.timeline.advance(badge, before.positions[room.id], rows)?.let {
+                            state.value = before.copy(positions = mapOf(room.id to it))
+                        }
+                    })
             }
         }
         val button = compose.onNodeWithTag("fold-long")
         button.assertIsDisplayed().assertTextContains("Показать полностью")
-        compose.mainClock.advanceTimeBy(300)
-        compose.runOnIdle { assertTrue(seen.isEmpty()) }
+        compose.waitUntil(3000) { reads.isNotEmpty() }
+        compose.runOnIdle { assertEquals(listOf(long.id to false), reads) }
         val y = top()
         assertTrue(y > 0f)
         button.performTouchInput { click() }
         assertEquals(y, top(), 1f)
         compose.onNodeWithTag("timeline").performScrollToIndex(0)
         button.assertIsDisplayed().assertTextContains("Свернуть")
-        compose.waitUntil(3000) { "long" in seen }
         button.performClick()
         button.assertIsDisplayed().assertTextContains("Показать полностью")
         compose.runOnIdle { assertTrue(threads.isEmpty()) }
+    }
+
+    @Test fun partlyVisibleFoldAtTheEndNeedsTheRestOfTheCard() {
+        readMarkdown(text)
+        val state = ChatState(directory = directory, selected = room, timeline = Timeline(listOf(long), 100))
+        val seen = mutableSetOf<String>()
+        val small = mutableStateOf(true)
+        compose.setContent {
+            MaterialTheme {
+                Box(if (small.value) Modifier.height(150.dp) else Modifier) {
+                    ChatTimeline(state, {}, {}, {}, {}, {}, {}, null, { seen += it.map { row -> row.id } })
+                }
+            }
+        }
+        compose.onNodeWithTag("fold-long").assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(650)
+        compose.runOnIdle {
+            assertTrue(seen.isEmpty())
+            small.value = false
+        }
+        compose.waitUntil(3000) { long.id in seen }
+        compose.onNodeWithTag("fold-long").assertTextContains("Показать полностью")
     }
 
     @Test fun markdownInHistoryExpandsDownAndRetainsItsStateWhileOffscreen() {
@@ -122,7 +175,7 @@ class MessageFoldsTest {
         button.assertTextContains("Показать полностью")
     }
 
-    @Test fun threadDoesNotMarkClippedReplyReadAndGrowsDown() {
+    @Test fun threadReadsAFullyVisibleFoldedReplyAndExpandsDown() {
         readMarkdown(text)
         val root = long.copy(id = "origin", text = "Вопрос", createdAt = 10)
         val reply = long.copy(rootId = root.id, reply = true)
@@ -136,8 +189,9 @@ class MessageFoldsTest {
                 ThreadScreen(view, directory, {}, {}, { _, _ -> }, { _, _ -> }, {}, onRead = { reads += it })
             }
         }
+        compose.onNodeWithTag("fold-long").assertIsDisplayed().assertTextContains("Показать полностью")
         compose.mainClock.advanceTimeBy(650)
-        compose.runOnIdle { assertTrue(reads.isEmpty()) }
+        compose.waitUntil(3000) { root.id in reads }
         val y = top()
         compose.onNodeWithTag("fold-long").performClick()
         assertEquals(y, top(), 1f)
@@ -174,7 +228,9 @@ class MessageFoldsTest {
         assertTrue(compose.onNodeWithTag("thread-detail").fetchSemanticsNode().boundsInRoot.top < top())
     }
 
-    @Test fun threadReadsTheVisiblePrefixBeforeAFold() = checkSplitThread("a", 2)
+    @Test fun threadReadsTheVisibleRangeIncludingAFold() = checkSplitThread("a", 2)
+
+    @Test fun threadCanStartReadingAtTheFold() = checkSplitThread("long", 1)
 
     @Test fun previousFoldDoesNotHideTheNextUnreadReply() = checkSplitThread("c", 0)
 
@@ -204,8 +260,7 @@ class MessageFoldsTest {
         compose.mainClock.advanceTimeBy(650)
         compose.waitUntil(3000) { reads.isNotEmpty() }
         compose.runOnIdle {
-            assertEquals(expected..expected, reads.first())
-            assertTrue(reads.none { 1 in it })
+            assertEquals(0..expected, reads.first())
         }
     }
 

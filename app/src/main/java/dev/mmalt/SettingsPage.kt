@@ -109,7 +109,7 @@ internal fun SettingsPage(onSignOut: () -> Unit, dismiss: () -> Unit) {
                         Option(ui.channelText("Сообщить о проблеме на GitHub", "Report an issue on GitHub"), "github-issues",
                             subtitle = ui.channelText("Публично. Диагностика не прикрепляется.",
                                 "Public. Diagnostics are never attached automatically.")) {
-                            open("https://github.com/iBljad/turbo-mm/issues")
+                            open("$PROJECT_PAGE/issues")
                         }
                         Option(ui.feedback, "feedback") { open(feedback) }
                         Option(ui.signOutDevice, "sign-out", destructive = true) { selected = Setting.SignOut }

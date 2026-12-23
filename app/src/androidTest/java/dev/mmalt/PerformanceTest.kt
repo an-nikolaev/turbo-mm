@@ -10,6 +10,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -27,6 +30,26 @@ import java.util.concurrent.atomic.AtomicReference
 class PerformanceTest {
     @get:Rule val compose = createComposeRule()
     private data class Switch(val id: String?, val start: Long)
+
+    @Test fun logLayoutCost() {
+        lateinit var measurer: TextMeasurer
+        compose.setContent { measurer = rememberTextMeasurer(cacheSize = 0) }
+        val full = "A synthetic log entry with a timestamp and a module name.\n".repeat(1100)
+        val prefix = full.foldPrefix()
+        val limits = Constraints(maxWidth = 900)
+        fun sample(text: String) = compose.runOnIdle {
+            val start = elapsedRealtimeNanos()
+            val result = measurer.measure(text, constraints = limits, skipCache = true)
+            check(result.lineCount > 10)
+            elapsedRealtimeNanos() - start
+        }
+        val pairs = List(13) { sample(full) to sample(prefix) }.drop(2)
+        val before = pairs.map { it.first }.sorted()[5] / 1_000_000.0
+        val after = pairs.map { it.second }.sorted()[5] / 1_000_000.0
+        InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
+            putString("stream", "Log text layout p50 ms (n=11, width=900px, ${full.length} chars) full=$before prefix=$after\n")
+        })
+    }
 
     @Test fun cachedNavigationAndHistoryScroll() = benchmark(false)
     @Test fun cachedInteractiveCards() = benchmark(true)

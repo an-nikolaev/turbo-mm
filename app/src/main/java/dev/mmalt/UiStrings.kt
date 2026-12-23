@@ -147,7 +147,7 @@ internal class UiStrings private constructor(val locale: Locale) {
     val openingStorage = pick("Открываем хранилище…", "Opening local storage…")
     val signedIn = pick("Вход выполнен", "Signed in")
     val sessionOffline = pick("Сеанс пока не подтверждён. Проверьте подключение и попробуйте снова.", "Could not verify your session. Check your connection and try again.")
-    val browserUnavailable = pick("Браузер не поддерживает безопасный вход. Обновите Chrome и попробуйте снова.", "Your browser does not support secure sign-in. Update Chrome and try again.")
+    val browserUnavailable = pick("Для входа нужен Auth Tab. Выберите совместимый браузер по умолчанию или обновите Chrome.", "Sign-in requires Auth Tab. Set a compatible default browser or update Chrome.")
     val signInCancelled = pick("Вход отменён", "Sign-in canceled")
     val signInFailed = pick("Не удалось войти. Попробуйте ещё раз.", "Sign-in failed. Try again.")
     val sessionExpired = pick("Сеанс истёк. Войдите заново.", "Session expired. Sign in again.")

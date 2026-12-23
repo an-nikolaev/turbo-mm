@@ -60,6 +60,9 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.55.0")
+                Text(ui.channelText("В чатах и тредах достаточно увидеть свёрнутое сообщение целиком, чтобы оно стало прочитанным. Длинные сообщения отрисовываются по частям. Вход через SSO работает в браузере по умолчанию, если он поддерживает Auth Tab.",
+                    "In chats and threads, a collapsed message counts as read once its entire preview is visible. Long posts defer full layout until expanded. SSO can use your default browser if it supports Auth Tab."))
                 ReleaseHeading("0.54.1")
                 Text(ui.channelText("Фотографии с других устройств упорядочены как на компьютере. Если адрес ссылки отличается от видимого домена, приложение запросит подтверждение. Упоминания сохраняются на экране при задержках поиска.",
                     "Photos from other devices follow desktop ordering. Links with mismatched domains ask for confirmation. Recent mentions stay visible when search is delayed."))
