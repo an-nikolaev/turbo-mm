@@ -150,8 +150,10 @@ internal fun liveEvent(text: String): LiveEvent? {
     }
 }
 
+private const val PING_INTERVAL_MS = 25_000L
+
 internal fun liveEvents(client: OkHttpClient, token: String, typing: TypingSender? = null): Flow<LiveEvent> {
-    val transport = client.newBuilder().pingInterval(25, TimeUnit.SECONDS).build()
+    val transport = client.newBuilder().pingInterval(PING_INTERVAL_MS, TimeUnit.MILLISECONDS).build()
     val request = Request.Builder().url("$SERVER/api/v4/websocket")
         .header("Authorization", "Bearer $token").build()
     val connection = callbackFlow<LiveEvent> {
@@ -198,16 +200,31 @@ internal fun liveEvents(client: OkHttpClient, token: String, typing: TypingSende
     return reconnecting(connection)
 }
 
-internal fun reconnecting(connection: Flow<LiveEvent>) = flow {
+internal fun reconnecting(
+    connection: Flow<LiveEvent>,
+    elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L },
+) = flow {
     var retry = 1_000L
+    var shortLived = false
     while (currentCoroutineContext().isActive) {
         var expired = false
+        var connectedAt: Long? = null
         connection.collect {
-            if (it == LiveEvent.Ready) retry = 1_000L
+            if (it == LiveEvent.Ready) {
+                if (connectedAt != null) return@collect
+                connectedAt = elapsedMillis()
+            }
             if (it == LiveEvent.Expired) expired = true
             emit(it)
         }
         if (expired) return@flow
+        // Allow one quick recovery. A proxy that repeatedly drops us just after
+        // hello must not trigger a new socket and full REST sync every second.
+        connectedAt?.let { start ->
+            val earlyClose = elapsedMillis() - start < PING_INTERVAL_MS
+            if (!earlyClose || !shortLived) retry = 1_000L
+            shortLived = earlyClose
+        }
         emit(LiveEvent.Offline)
         delay(retry)
         retry = (retry * 2).coerceAtMost(30_000)

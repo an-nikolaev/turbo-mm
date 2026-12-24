@@ -1,5 +1,6 @@
 package dev.mmalt
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -8,14 +9,24 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
 internal enum class DraftStyle(val glyph: String, val english: String, val russian: String) {
@@ -105,12 +116,40 @@ internal fun TextFieldValue.formatted(style: DraftStyle, destination: String = "
     }
 }
 
+// These symbols are icons. The owning button announces its localized action.
+@Composable
+internal fun ComposerGlyph(text: String, style: TextStyle = LocalTextStyle.current, color: Color = LocalContentColor.current) {
+    val density = LocalDensity.current
+    val iconDensity = remember(density) { Density(density.density, density.fontScale.coerceAtMost(1.15f)) }
+    CompositionLocalProvider(LocalDensity provides iconDensity) {
+        Text(text, Modifier.clearAndSetSemantics {}, style = style, color = color, maxLines = 1)
+    }
+}
+
+@Composable
+internal fun ComposerStrip(tag: String, buttons: @Composable RowScope.() -> Unit) {
+    val scroll = rememberScrollState()
+    val color = MaterialTheme.colorScheme.background
+    Row(Modifier.fillMaxWidth().drawWithCache {
+        val edge = minOf(size.width / 3, 18.dp.toPx()).coerceAtLeast(1f)
+        val clear = color.copy(alpha = 0f)
+        val left = Brush.horizontalGradient(listOf(color, clear), endX = edge)
+        val right = Brush.horizontalGradient(listOf(clear, color), startX = size.width - edge)
+        val ltr = layoutDirection == LayoutDirection.Ltr
+        onDrawWithContent {
+            drawContent()
+            if (scroll.canScrollBackward) drawRect(if (ltr) left else right)
+            if (scroll.canScrollForward) drawRect(if (ltr) right else left)
+        }
+    }.horizontalScroll(scroll).testTag(tag), verticalAlignment = Alignment.CenterVertically, content = buttons)
+}
+
 @Composable
 internal fun FormatToggle(expanded: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
     val label = LocalStrings.current.channelText("Форматирование", "Formatting")
     IconToggleButton(checked = expanded, onCheckedChange = change, enabled = enabled,
         modifier = Modifier.testTag("format-toggle").semantics { contentDescription = label }) {
-        Text("Aa", fontWeight = FontWeight.SemiBold, color = when {
+        ComposerGlyph("Aa", LocalTextStyle.current.copy(fontWeight = FontWeight.SemiBold), color = when {
             !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = .38f)
             expanded -> MaterialTheme.colorScheme.primary
             else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -128,9 +167,22 @@ internal fun FormattingBar(value: TextFieldValue, change: (TextFieldValue) -> Un
     var block by remember { mutableStateOf<Pair<TextFieldValue, TextFieldValue>?>(null) }
     LaunchedEffect(value) { if (block?.second != value) block = null }
     val title = ui.channelText("Предпросмотр", "Preview")
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("format-bar"),
-        verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = { preview = true }, enabled = value.text.isNotBlank(),
+    ComposerStrip("format-bar") {
+        if (LocalDensity.current.fontScale > 1.3f) IconButton(
+            onClick = { preview = true }, enabled = value.text.isNotBlank(),
+            modifier = Modifier.testTag("format-preview").semantics { contentDescription = title },
+        ) {
+            val tint = LocalContentColor.current
+            Canvas(Modifier.size(24.dp)) {
+                val unit = size.width / 24f
+                drawPath(Path().apply {
+                    moveTo(unit, 12 * unit)
+                    quadraticTo(12 * unit, -4 * unit, 23 * unit, 12 * unit)
+                    quadraticTo(12 * unit, 28 * unit, unit, 12 * unit)
+                }, tint, style = Stroke(1.8f * unit))
+                drawCircle(tint, 3.5f * unit)
+            }
+        } else TextButton(onClick = { preview = true }, enabled = value.text.isNotBlank(),
             modifier = Modifier.testTag("format-preview")) { Text(title) }
         for (entry in DraftStyle.entries) {
             val label = ui.channelText(entry.russian, entry.english)
@@ -146,9 +198,10 @@ internal fun FormattingBar(value: TextFieldValue, change: (TextFieldValue) -> Un
                     else -> change(value.formatted(entry))
                 }
             }, modifier = Modifier.testTag("format-$entry").semantics { contentDescription = label }) {
-                Text(entry.glyph, fontWeight = if (entry == DraftStyle.Bold) FontWeight.Black else FontWeight.Medium,
+                ComposerGlyph(entry.glyph, LocalTextStyle.current.copy(
+                    fontWeight = if (entry == DraftStyle.Bold) FontWeight.Black else FontWeight.Medium,
                     fontStyle = if (entry == DraftStyle.Italic) FontStyle.Italic else FontStyle.Normal,
-                    textDecoration = if (entry == DraftStyle.Strike) TextDecoration.LineThrough else null,
+                    textDecoration = if (entry == DraftStyle.Strike) TextDecoration.LineThrough else null),
                     color = MaterialTheme.colorScheme.onSurface)
             }
         }

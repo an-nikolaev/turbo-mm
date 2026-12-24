@@ -93,7 +93,7 @@ class BotCardsUiTest {
         compose.onNodeWithText("Not visible").assertDoesNotExist()
     }
 
-    @Test fun longCardExpandsDownInTimelineAndKeepsClippedContentUnread() {
+    @Test fun fullyVisibleFoldedCardCountsAsSeenAndExpandsDownInTimeline() {
         val lines = (1..18).joinToString("\n") { "Line $it" }
         readMarkdown(lines)
         val item = post(JSONObject().put("title", "Long alert").put("text", lines))
@@ -107,12 +107,11 @@ class BotCardsUiTest {
         val control = compose.onNodeWithTag("fold-notice").assertIsDisplayed()
         val title = compose.onNodeWithText("Long alert")
         val before = title.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
-        compose.mainClock.advanceTimeBy(350)
-        compose.runOnIdle { assertTrue(seen.isEmpty()) }
+        // The whole folded preview is visible. Expanding it is optional for read progress.
+        compose.waitUntil(5000) { "notice" in seen }
         control.performClick()
         assertEquals(before, title.fetchSemanticsNode().boundsInRoot.top, 1f)
-        compose.onNodeWithTag("timeline").performScrollToIndex(0)
-        compose.waitUntil(5000) { "notice" in seen }
+        compose.onNodeWithText("Line 18", substring = true).assertExists()
     }
 
     @Test fun deletedPostDoesNotHideNextAuthorAndGroupedShortLinksDoNotOpenThread() {

@@ -1,5 +1,6 @@
 package dev.mmalt
 
+import okhttp3.CookieJar
 import okio.Buffer
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -19,6 +20,41 @@ class BackgroundUnreadTest {
     private fun parse(vararg items: JSONObject) = backgroundMemberships(Buffer().apply {
         for (item in items) writeUtf8(item.toString()).writeUtf8("\n")
     })
+
+    @Test fun transportIsSharedOnlyWithinTheBatchAndExactSiteAndNeverStoresCredentials() {
+        val created = mutableListOf<String>()
+        fun batch() = BackgroundTransport { origin ->
+            created.add(origin)
+            Mattermost(origin).client.also {
+                assertSame(CookieJar.NO_COOKIES, it.cookieJar)
+                assertNull(it.cache)
+                assertFalse(it.followRedirects)
+            }
+        }
+        val site = "https://background.example.invalid/team"
+        val transport = batch()
+        repeat(8) { i ->
+            val request = transport.newCall(ServerSession(site, "token-$i")).request()
+            assertEquals(listOf("Bearer token-$i"), request.headers.values("Authorization"))
+            assertNull(request.header("Cookie"))
+            assertEquals("$site/api/v4/users/me/channel_members?page=-1", request.url.toString())
+        }
+        assertEquals(listOf(site), created)
+        transport.newCall(ServerSession(site + "2", "other-site"))
+        val other = "https://second.example.invalid/team"
+        transport.newCall(ServerSession(other, "other-server"))
+        batch().newCall(ServerSession(site, "next-job"))
+        assertEquals(listOf(site, site + "2", other, site), created)
+    }
+
+    @Test fun compactSnapshotMatchesThePreviousJsonFormatIncludingQuietRowsAndLargeTimestamps() {
+        val rows = listOf(BackgroundUnread(dm, 0, 0, 0), BackgroundUnread(room, 1, 0, 3, Long.MAX_VALUE, true))
+        val legacy = """[["$dm",0,0,0,0,false],["$room",1,0,3,9223372036854775807,true]]"""
+        assertEquals(legacy, encodeBackgroundUnread(rows))
+        assertEquals(rows, decodeBackgroundUnread(legacy))
+        assertEquals("[]", encodeBackgroundUnread(emptyList()))
+        assertThrows(IllegalArgumentException::class.java) { BackgroundUnread("\"".repeat(26), 0, 0, 0) }
+    }
 
     @Test fun slowerAccountsSkipUnneededWakesAndRecoverAfterClockChanges() {
         val attempt = 10_000_000L

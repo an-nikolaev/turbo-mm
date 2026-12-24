@@ -1,5 +1,7 @@
 package dev.mmalt
 
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -17,10 +19,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -122,13 +129,23 @@ internal fun messageSwipe(id: String, action: RightSwipe, onSwipe: () -> Unit): 
     if (action == RightSwipe.Off) return Modifier
     val perform by rememberUpdatedState(onSwipe)
     val feedback = LocalHapticFeedback.current
-    var shift by remember(id, action) { mutableFloatStateOf(0f) }
-    return Modifier.offset { IntOffset(shift.roundToInt(), 0) }.pointerInput(id, action) {
+    // The row already exposes the menu and thread as long-click and click actions.
+    val accessible = if (action == RightSwipe.Quote) {
+        val label = LocalStrings.current.quote
+        Modifier.semantics { customActions = listOf(CustomAccessibilityAction(label) { perform(); true }) }
+    } else Modifier
+    val animateBack = navigationAnimationsEnabled()
+    val scope = rememberCoroutineScope()
+    var shift by remember(id, action, animateBack) { mutableFloatStateOf(0f) }
+    return accessible.offset { IntOffset(shift.roundToInt(), 0) }.pointerInput(id, action, animateBack) {
         val threshold = 64.dp.toPx()
+        var settling: Job? = null
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
+            settling?.cancel()
+            shift = 0f
             var active = false
-            var armed = false
+            var signalled = false
             // Use the unshifted pointer coordinates even while the row moves.
             var distance = 0f
             var vertical = 0f
@@ -137,12 +154,14 @@ internal fun messageSwipe(id: String, action: RightSwipe, onSwipe: () -> Unit): 
                     val event = awaitPointerEvent()
                     val change = event.changes.singleOrNull() ?: break
                     if (change.id != down.id || change.isConsumed) break
-                    if (!change.pressed) {
-                        if (active && armed) perform()
-                        break
-                    }
                     distance += change.position.x - change.previousPosition.x
                     vertical += change.position.y - change.previousPosition.y
+                    // A drag that turned into a scroll, or returned to its origin, is a cancellation.
+                    if (active && abs(vertical) > maxOf(distance, viewConfiguration.touchSlop)) break
+                    if (!change.pressed) {
+                        if (active && distance >= threshold) perform()
+                        break
+                    }
                     if (!active) {
                         val slop = viewConfiguration.touchSlop
                         if (abs(vertical) >= slop || distance < -slop) break
@@ -151,10 +170,18 @@ internal fun messageSwipe(id: String, action: RightSwipe, onSwipe: () -> Unit): 
                     }
                     change.consume()
                     shift = distance.coerceIn(0f, threshold) * .55f
-                    if (!armed && distance >= threshold) feedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                    armed = distance >= threshold
+                    if (!signalled && distance >= threshold) {
+                        feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                        signalled = true
+                    }
                 }
-            } finally { shift = 0f }
+            } finally {
+                if (animateBack && shift > 0f) {
+                    settling = scope.launch {
+                        animate(shift, 0f, animationSpec = tween(105)) { value, _ -> shift = value }
+                    }
+                } else shift = 0f
+            }
         }
     }
 }

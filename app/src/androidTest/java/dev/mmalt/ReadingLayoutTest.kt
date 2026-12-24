@@ -7,6 +7,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.TextRange
@@ -109,6 +110,45 @@ class ReadingLayoutTest {
             node.performTouchInput { swipeRight() }
             compose.runOnIdle { assertEquals(1, invoked) }
         } finally { context.deleteSharedPreferences(name) }
+    }
+
+    @Test fun quoteSwipeCanBeCancelledAndHasAnAccessibleEquivalent() {
+        var action by mutableStateOf(RightSwipe.Quote)
+        var invoked = 0
+        compose.setContent {
+            CompositionLocalProvider(LocalStrings provides UiStrings.English) {
+                Box(Modifier.size(240.dp).testTag("post").then(messageSwipe("id", action) { invoked++ }))
+            }
+        }
+        val post = compose.onNodeWithTag("post")
+        val quote = post.fetchSemanticsNode().config[SemanticsActions.CustomActions].single()
+        assertEquals("Quote", quote.label)
+        compose.runOnIdle {
+            assertTrue(quote.action())
+            assertEquals(1, invoked)
+        }
+        val delta = with(compose.density) { 80.dp.toPx() }
+        post.performTouchInput {
+            down(center)
+            moveBy(Offset(delta, 0f))
+            moveBy(Offset(0f, delta * 1.25f))
+            up()
+        }
+        post.performTouchInput {
+            down(center)
+            moveBy(Offset(delta, 0f))
+            moveBy(Offset(-delta, 0f))
+            up()
+        }
+        compose.runOnIdle { assertEquals(1, invoked) }
+        post.performTouchInput { swipeRight() }
+        compose.runOnIdle {
+            assertEquals(2, invoked)
+            action = RightSwipe.Off
+        }
+        assertFalse(SemanticsActions.CustomActions in post.fetchSemanticsNode().config)
+        post.performTouchInput { swipeRight() }
+        compose.runOnIdle { assertEquals(2, invoked) }
     }
 
     @Test fun markdownPreviewLeavesSelectedDraftUntouched() {

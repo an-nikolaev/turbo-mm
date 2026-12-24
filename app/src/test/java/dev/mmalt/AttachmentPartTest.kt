@@ -61,7 +61,7 @@ class AttachmentPartTest {
     @Test fun interruptedBodySurvivesReaderRecreationAndOnlyPublishesVerifiedBytes() = runBlocking {
         incomplete(api(200, "abc", 6))
         val events = mutableListOf<TransferProgress>()
-        api(206, "def", range = "bytes 3-5/6").downloadTo(file, cache, target, events::add)
+        api(206, "def", range = "bytes 3-5/6").downloadTo(file, cache, target, progress = events::add)
         assertEquals(listOf(null, "bytes=3-"), requests.map { it.header("Range") })
         assertTrue(requests.all { it.header("Accept-Encoding") == "identity" })
         assertEquals("\"v1\"", requests.last().header("If-Range"))
@@ -124,9 +124,12 @@ class AttachmentPartTest {
         for (broken in listOf(
             api(206, "def", range = "bytes 2-4/6"),
             api(206, "def", range = "bytes 3-5/7"),
+            api(206, "defg", range = "bytes 3-6/6"),
+            api(206, "", range = "bytes 3-2/6"),
+            api(206, "d", range = "bytes 3-99999999999999999999999/6"),
             api(206, "def", range = "bytes 3-5/6", tag = "\"v2\""),
             api(206, "de", range = "bytes 3-5/6"),
-            api(403, ""), api(416, ""),
+            api(403, ""),
         )) {
             incomplete(api(200, "abc", 6))
             assertNull(requests.last().header("Range"))
@@ -136,6 +139,31 @@ class AttachmentPartTest {
         }
         incomplete(api(206, "abcdef", range = "bytes 0-5/6"))
         incomplete(api(200, "abcdef", range = "bytes 0-5/6"))
+    }
+
+    @Test fun refusedRangeRetriesOnlyOnceAndWithoutRangeHeaders() = runBlocking {
+        incomplete(api(200, "abc", 6))
+        incomplete(api(416, ""))
+        assertEquals(listOf(null, "bytes=3-", null), requests.map { it.header("Range") })
+        assertNull(requests.last().header("If-Range"))
+        assertTrue(cache.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test fun networkPolicyIsRecheckedBetweenRangesWithoutLosingThePartialFile() = runBlocking {
+        incomplete(api(200, "abc", 6))
+        val blocked = IOException("Metered")
+        var checks = 0
+        val failure = runCatching {
+            api(206, "d", range = "bytes 3-3/6").downloadTo(file, cache, target, beforeRequest = {
+                if (++checks == 2) throw blocked
+            }) {}
+        }.exceptionOrNull()
+        assertTrue(failure is IOException)
+        assertEquals(blocked.message, failure?.message)
+        assertFalse(target.exists())
+        api(206, "ef", range = "bytes 4-5/6").downloadTo(file, cache, target) {}
+        assertEquals(listOf(null, "bytes=3-", "bytes=4-"), requests.map { it.header("Range") })
+        assertEquals("abcdef", target.readText())
     }
 
     @Test fun aDifferentSessionOrUntrustworthyValidatorNeverReusesBytes() = runBlocking {

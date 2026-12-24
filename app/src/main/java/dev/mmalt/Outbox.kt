@@ -64,6 +64,8 @@ internal class Outbox(
     private var restored = false
     private var channels = emptySet<String>()
     private var active = false
+    private var reconnect: Job? = null
+    private var failures = 0
     private var worker: Job? = null
     private var inFlight: Job? = null
     private var current: Outgoing? = null
@@ -78,6 +80,7 @@ internal class Outbox(
         changes.value = items.value.filter { it.target.channelId in ids }
         if (current?.target?.channelId !in ids) inFlight?.cancel()
         if (online) {
+            resetBackoff()
             active = true
             checkUploads()
         }
@@ -86,7 +89,33 @@ internal class Outbox(
 
     fun pause() {
         active = false
+        resetBackoff()
         checking?.cancel()
+    }
+
+    private fun resetBackoff() {
+        reconnect?.cancel()
+        reconnect = null
+        failures = 0
+    }
+
+    // Only for failures opening a connection. A live socket may otherwise leave the
+    // queue waiting for the next directory reconciliation for several minutes.
+    private fun waitForConnection() {
+        if (!active) return
+        active = false
+        val wait = when (++failures) {
+            1 -> 2_000L
+            2 -> 6_000L
+            3 -> 15_000L
+            else -> return // Wait for a successful directory refresh.
+        }
+        reconnect = scope.launch {
+            delay(wait)
+            reconnect = null
+            active = true
+            if (items.value.any { it.delivery == Delivery.Waiting }) start()
+        }
     }
 
     // A WS event and the HTTP response can arrive in either order. Remove from Room
@@ -278,6 +307,7 @@ internal class Outbox(
                     if (next !in items.value) continue
                     val error = result.exceptionOrNull()
                     if (error == null) {
+                        resetBackoff()
                         finish(next, result.getOrThrow())
                     } else {
                         val status = (error as? ChatHttpException)?.status
@@ -289,7 +319,7 @@ internal class Outbox(
                             else -> Delivery.Unconfirmed
                         }
                         // A directory refresh while we persist the failure may already restore connectivity.
-                        if (state == Delivery.Waiting) active = false
+                        if (state == Delivery.Waiting) waitForConnection() else resetBackoff()
                         lock.withLock { if (next in items.value) save(next.copy(delivery = state)) }
                         if (state == Delivery.Unconfirmed && next.files.isNotEmpty()) checkUploads()
                     }

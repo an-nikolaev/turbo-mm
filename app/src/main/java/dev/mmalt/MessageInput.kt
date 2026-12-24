@@ -3,7 +3,6 @@ package dev.mmalt
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -23,6 +22,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -156,7 +156,7 @@ private fun MessageEditor(draft: MessageDraft, target: MessageTarget, composer: 
                     IconButton({ composer.setPriority(target, null) }, enabled = !draft.locked && draft.pendingId == null,
                         modifier = Modifier.testTag("clear-priority").semantics {
                             contentDescription = ui.channelText("Сбросить приоритет", "Clear priority")
-                        }) { Text("×", style = MaterialTheme.typography.titleLarge) }
+                        }) { ComposerGlyph("×", style = MaterialTheme.typography.titleLarge) }
                 }
             }
             if (error != null && !(command && draft.priority != null)) Text(error, Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -192,13 +192,13 @@ private fun MessageEditor(draft: MessageDraft, target: MessageTarget, composer: 
             } else BoxWithConstraints(Modifier.weight(1f)) {
                 val width = (maxWidth / 7f).coerceIn(40.dp, 48.dp)
                 CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides width) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                    ComposerStrip("message-tools") {
                         AttachmentButton(target, draft, composer, preview)
                         FormatToggle(formatting, !draft.locked) { formatting = it }
                         if (people != null) IconButton({ insert(value.insertMention()) }, enabled = !draft.locked,
                             modifier = Modifier.testTag("message-mention").semantics {
                                 contentDescription = ui.channelText("Упомянуть", "Mention someone")
-                            }) { Text("@", style = MaterialTheme.typography.titleLarge) }
+                            }) { ComposerGlyph("@", style = MaterialTheme.typography.titleLarge) }
                         if (composer.commands != null) IconButton(
                             { insert(TextFieldValue("/", TextRange(1))) },
                             enabled = !draft.locked && draft.files.isEmpty() && draft.priority == null && value.text.isBlank(),
@@ -251,7 +251,7 @@ private fun MessageEditor(draft: MessageDraft, target: MessageTarget, composer: 
             ) {
                 val tint = if (enabled || draft.sending) colors.onPrimary else colors.onSurface.copy(alpha = .38f)
                 if (draft.sending) CircularProgressIndicator(Modifier.size(20.dp), color = tint, strokeWidth = 2.dp)
-                else if (draft.scheduledAt != null) Text("?", color = tint, style = MaterialTheme.typography.titleLarge)
+                else if (draft.scheduledAt != null) ComposerGlyph("?", color = tint, style = MaterialTheme.typography.titleLarge)
                 else Canvas(Modifier.size(22.dp)) {
                     drawPath(Path().apply {
                         moveTo(2.dp.toPx(), 2.dp.toPx())
@@ -305,7 +305,9 @@ private fun ComposerTools(
     }
     // A second toolbar must leave enough room for at least one line of editable text.
     BoxWithConstraints {
-        val inline = maxHeight < 144.dp
+        val lineHeight = MaterialTheme.typography.bodyLarge.lineHeight
+        val line = with(LocalDensity.current) { lineHeight.toDp() }
+        val inline = maxHeight < 48.dp * 2 + maxOf(48.dp, 24.dp + line)
         Column {
             Row(row, verticalAlignment = Alignment.CenterVertically) { actions(inline) }
             if (!inline) formats()

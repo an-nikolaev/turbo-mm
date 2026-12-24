@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -147,16 +148,18 @@ private fun ReactionPost(
     val post = group.post
     val actors = group.actors.take(2).joinToString(", ", transform = actorName)
     val more = group.actors.size - 2
-    Column(Modifier.fillMaxWidth().testTag("received-${post.id}").clickable(onClick = open)
+    val largeText = LocalDensity.current.fontScale > 1.2f
+    val time = localTime(group.latest.at).format(reactionDate)
+    Column(Modifier.fillMaxWidth().testTag("received-${post.id}").clickable(onClickLabel = ui.goToMessage, onClick = open)
         .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(if (post.reply) "$title · ${ui.threadReply}" else title,
-                Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                Modifier.weight(1f), maxLines = if (largeText) 2 else 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
                 color = if (group.unread) colors.primary else colors.onBackground)
-            Text(localTime(group.latest.at).format(reactionDate), style = MaterialTheme.typography.labelMedium,
-                color = colors.onSurfaceVariant)
+            if (!largeText) Text(time, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
         }
+        if (largeText) Text(time, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
         val previewModifier = Modifier.padding(top = 4.dp).testTag("received-preview-${post.id}")
         if (post.imageIds.isNotEmpty() && post.text.isBlank() && !post.hasBotCards) {
             val label = if (post.imageIds.size == 1) ui.image
@@ -168,7 +171,7 @@ private fun ReactionPost(
             ReactionPreview(post.displayText(ui), if (post.imageIds.isEmpty()) ui.attachment else ui.image, previewModifier)
         }
         Text(if (more > 0) "$actors +$more" else actors, Modifier.padding(top = 6.dp),
-            maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium,
+            maxLines = if (largeText) 2 else 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium,
             color = colors.onSurfaceVariant)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(group.counts.keys.toList(), key = { it }) { name ->

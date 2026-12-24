@@ -9,6 +9,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,18 +41,22 @@ internal fun CompactHeader(
         Tool(Glyph.Back, ui.back, backTag, onBack)
         BoxWithConstraints(Modifier.weight(1f)) {
             // Leave room for the title even with a long localized error or large system text.
-            val statusWidth = maxWidth * .55f
+            val scale = LocalDensity.current.fontScale
+            val stacked = maxWidth < 184.dp * scale
+            val statusWidth = if (stacked) maxWidth else maxWidth * .55f
             val fullLabelWidth = if (sync.issue != null) 200.dp else 136.dp
-            val compact = statusWidth < fullLabelWidth * LocalDensity.current.fontScale
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).then(
+            val compact = statusWidth < fullLabelWidth * scale
+            val heading: @Composable (Modifier) -> Unit = { modifier ->
+                Column(modifier.then(
                     if (onTitle == null) Modifier else Modifier.clickable(onClick = onTitle).heightIn(min = 44.dp)
                 ).padding(end = 8.dp), verticalArrangement = Arrangement.Center) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                    Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
                         color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+            }
+            val status: @Composable () -> Unit = {
                 Box(Modifier.widthIn(max = statusWidth)) {
                     if (statusAction != null) statusAction()
                     else if (notice == null) SyncStatus(sync, fetched, connected, compact = compact)
@@ -58,6 +64,17 @@ internal fun CompactHeader(
                         notice, color = if (noticeIsError) colors.error else colors.primary,
                         style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.End,
                     )
+                }
+            }
+            if (stacked) {
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalAlignment = Alignment.End) {
+                    heading(Modifier.fillMaxWidth())
+                    status()
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    heading(Modifier.weight(1f))
+                    status()
                 }
             }
         }

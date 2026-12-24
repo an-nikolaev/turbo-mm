@@ -32,7 +32,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 class ReadSyncTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun livePostRefreshesOnlyItsChannelAndRefusedMembershipForcesAFullRead() = runBlocking<Unit> {
+    @Test fun livePostRefreshesOnlyItsChannelAndRefusedMembershipForcesAFullRead() = activityRefresh(false)
+
+    @Test fun sentBurstSharesASingleTargetedReadEvenWithoutASocketEcho() = activityRefresh(true)
+
+    private fun activityRefresh(own: Boolean) = runBlocking<Unit> {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "live-sync-${UUID.randomUUID()}.db"
         val db = ChatDatabase.open(context, name)
@@ -70,9 +74,14 @@ class ReadSyncTest {
             }
         }
         val client = OkHttpClient.Builder().addInterceptor { throw IOException("No network") }.build()
+        val posted = CopyOnWriteArrayList<String>()
+        val sender = MessageSender { _, _, pending ->
+            posted += pending
+            pending.padEnd(26, 'p')
+        }
         val reader = ChatController(parent, source, cache, {}, events = events, createFeatures = { scope ->
             ReaderFeatures(SidebarReader(scope, http, cache, {}), ThreadReader(scope, http, cache, {}),
-                ChatMedia(context, client, "fake") {})
+                ChatMedia(context, client, "fake") {}, composer = MessageComposer(scope, cache, sender, {}))
         })
         val sidebar = reader.features!!.sidebar
         try {
@@ -86,7 +95,16 @@ class ReadSyncTest {
                 calls.count { it.endsWith("/channels/members") } == 2 && calls.count { it.endsWith("/channels/categories") } == 2
             }
             calls.clear()
-            repeat(3) { events.emit(LiveEvent.Change(id, posts = true, threads = true)) }
+            if (own) {
+                val box = checkNotNull(reader.features.composer?.outbox)
+                withContext(Dispatchers.Main.immediate) {
+                    repeat(3) {
+                        box.enqueue(Outgoing("post$it", MessageTarget(id), "hello", emptyList(), it.toLong()))
+                    }
+                }
+                compose.waitUntil(5000) { posted.size == 3 && box.items.value.isEmpty() }
+                assertEquals(listOf("post0", "post1", "post2"), posted.toList())
+            } else repeat(3) { events.emit(LiveEvent.Change(id, posts = true, threads = true)) }
             compose.waitUntil(7000) { sidebar.state.value.badges[id]?.unread == 1L }
             assertEquals(listOf("/channels/$id", "/channels/$id/members/$me"), calls.toList())
             assertEquals(1L, sidebar.state.value.badges[id]?.mentions)

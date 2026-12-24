@@ -24,6 +24,41 @@ import org.junit.Test
 class NavigationMotionTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun tabMotionTracksTheSelectedSideEvenDuringAQuickReversal() {
+        assumeTrue(ValueAnimator.areAnimatorsEnabled())
+        val motion = ReaderMotion()
+        var tab by mutableStateOf(MainTab.Chats)
+        var direction by mutableStateOf(LayoutDirection.Ltr)
+        compose.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                Box(with(motion) { Modifier.size(200.dp).animatePage(ReaderPage.Tab(tab)) },
+                    contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(8.dp).testTag("marker"))
+                }
+            }
+        }
+        fun x() = compose.onNodeWithTag("marker").fetchSemanticsNode().boundsInRoot.center.x
+        val rest = x()
+        val clock = compose.mainClock
+        clock.autoAdvance = false
+        try {
+            compose.runOnIdle { tab = MainTab.Profile }
+            clock.advanceTimeBy(48)
+            assertTrue(x() > rest)
+            compose.runOnIdle { tab = MainTab.Search }
+            clock.advanceTimeBy(48)
+            assertTrue(x() < rest)
+            clock.advanceTimeBy(150)
+            assertEquals(rest, x(), 1f)
+            compose.runOnIdle {
+                direction = LayoutDirection.Rtl
+                tab = MainTab.Bookmarks
+            }
+            clock.advanceTimeBy(48)
+            assertTrue(x() < rest)
+        } finally { clock.autoAdvance = true }
+    }
+
     @Test fun rapidNavigationReversesWithoutWaitingAndDisablingSnapsToRest() {
         assumeTrue(ValueAnimator.areAnimatorsEnabled())
         val motion = ReaderMotion()

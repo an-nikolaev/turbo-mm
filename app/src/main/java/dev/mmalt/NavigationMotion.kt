@@ -38,7 +38,7 @@ internal sealed interface ReaderPage {
 }
 
 internal enum class PageTransition(val millis: Int, val shiftDp: Int, val fade: Float) {
-    Forward(160, 56, .42f), Back(130, -40, .35f), Tab(100, 0, .65f),
+    Forward(160, 56, .42f), Back(130, -40, .35f), Tab(100, 14, .30f),
 }
 
 internal class ReaderMotion {
@@ -82,7 +82,9 @@ internal class ReaderMotion {
         val dark = isSystemInDarkTheme()
         val from = appearance.colors((previous as? ReaderPage.Tab)?.tab == MainTab.Chats, dark).background
         val to = appearance.colors((page as? ReaderPage.Tab)?.tab == MainTab.Chats, dark).background
-        val sign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
+        // Enter from the selected tab's side, including a leftward jump over several tabs.
+        val earlier = previous is ReaderPage.Tab && page is ReaderPage.Tab && page.tab < previous.tab
+        val sign = if ((LocalLayoutDirection.current == LayoutDirection.Rtl) != earlier) -1 else 1
         return drawBehind { drawRect(lerp(to, from, remaining.value)) }.graphicsLayer {
             val fraction = remaining.value
             translationX = sign * move.shiftDp.dp.toPx() * fraction

@@ -462,21 +462,26 @@ private fun MessageRow(
     val botHeader = post.fromIntegration ||
         grouped && observedProfileSlot(post.userId, showStatus, presence = false)?.bot == true
     val showHeader = !grouped || botHeader
+    val largeText = LocalDensity.current.fontScale > 1.2f
     Row(Modifier.testTag("message-body-${post.id}").then(gestures).then(swipe).then(menuHighlight)
         .padding(top = if (showHeader) spacing.first.dp else spacing.grouped.dp, bottom = spacing.bottom.dp)) {
-        if (!showHeader) {
-            Text(time, Modifier.width(38.dp).padding(top = 3.dp), color = colors.onSurfaceVariant,
+        when {
+            showHeader -> PostAvatar(post, author, showStatus)
+            largeText -> Spacer(Modifier.width(38.dp))
+            else -> Text(time, Modifier.width(38.dp).padding(top = 3.dp), color = colors.onSurfaceVariant,
                 fontSize = 11.sp, textAlign = TextAlign.Center, maxLines = 1)
-        } else PostAvatar(post, author, showStatus)
+        }
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             if (showHeader) Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(author, Modifier.weight(1f, fill = false), color = colors.onBackground, maxLines = 1,
+                Text(author, Modifier.weight(1f, fill = false), color = colors.onBackground, maxLines = if (largeText) 2 else 1,
                     overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
                 if (botHeader) BotBadge()
                 else if (showStatus) UserStatusIcon(post.userId, post = true)
-                Text(time, Modifier.padding(start = 8.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                if (post.reply && onThread != null) Text(ui.reply, Modifier.padding(start = 8.dp),
-                    color = colors.primary, style = MaterialTheme.typography.labelMedium)
+                if (!largeText) PostTime(time, post.reply && onThread != null, Modifier.padding(start = 8.dp))
+            }
+            // A scaled timestamp no longer fits in the avatar gutter or beside a byline.
+            if (largeText) Row(verticalAlignment = Alignment.CenterVertically) {
+                PostTime(time, showHeader && post.reply && onThread != null)
             }
             if (!post.deleted) post.priority?.let { PriorityLabel(it) }
             val body = if (post.files.isEmpty()) post else post.copy(otherFiles = 0)
@@ -488,32 +493,49 @@ private fun MessageRow(
             if (post.files.isNotEmpty()) AttachmentList(post.files)
             PostReactions(post)
             if (onThread != null && (post.replyCount > 0 || post.rootId.isNotEmpty())) {
-                Row(Modifier.testTag("replies-${post.id}").clickable(onClick = onThread).heightIn(min = 38.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(Modifier.testTag("replies-${post.id}").clickable(onClickLabel = ui.openThread, onClick = onThread)
+                    .heightIn(min = if (largeText) 48.dp else 38.dp), verticalArrangement = Arrangement.Center,
+                    itemVerticalAlignment = Alignment.CenterVertically) {
                     ThreadFaces(post)
-                    if (post.replyCount > 0) Canvas(Modifier.size(18.dp)) {
-                        val u = size.width / 24f
-                        val stroke = Stroke(1.9f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                        val arrow = Path().apply {
-                            moveTo(10 * u, 5 * u)
-                            lineTo(3 * u, 11 * u)
-                            lineTo(10 * u, 17 * u)
-                            lineTo(10 * u, 13 * u)
-                            quadraticTo(17 * u, 13 * u, 21 * u, 19 * u)
-                            quadraticTo(20 * u, 9 * u, 10 * u, 9 * u)
-                            close()
-                        }
-                        drawPath(arrow, colors.onSurfaceVariant, style = stroke)
-                    }
-                    Text(
-                        if (post.replyCount > 0) ui.replyCount(post.replyCount) else "${ui.openThread}  ›",
-                        Modifier.padding(horizontal = 2.dp), color = colors.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelLarge,
-                    )
+                    ReplyCount(post)
                     if (post.replyCount > 0) ThreadFollowBadge(post)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PostTime(time: String, reply: Boolean, modifier: Modifier = Modifier) {
+    Text(time, modifier, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    if (reply) Text(LocalStrings.current.reply, Modifier.padding(start = 8.dp),
+        color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+}
+
+@Composable
+private fun ReplyCount(post: ChatPost) {
+    val ui = LocalStrings.current
+    val colors = MaterialTheme.colorScheme
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (post.replyCount > 0) Canvas(Modifier.size(18.dp)) {
+            val u = size.width / 24f
+            val stroke = Stroke(1.9f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val arrow = Path().apply {
+                moveTo(10 * u, 5 * u)
+                lineTo(3 * u, 11 * u)
+                lineTo(10 * u, 17 * u)
+                lineTo(10 * u, 13 * u)
+                quadraticTo(17 * u, 13 * u, 21 * u, 19 * u)
+                quadraticTo(20 * u, 9 * u, 10 * u, 9 * u)
+                close()
+            }
+            drawPath(arrow, colors.onSurfaceVariant, style = stroke)
+        }
+        Text(
+            if (post.replyCount > 0) ui.replyCount(post.replyCount) else "${ui.openThread}  ›",
+            Modifier.padding(horizontal = 2.dp), color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.labelLarge,
+        )
     }
 }
 

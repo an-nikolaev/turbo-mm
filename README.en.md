@@ -31,7 +31,11 @@ The screenshots use fictional conversations. The interface supports English and 
 
 If the client cannot read the public sign-in settings, you can try SAML manually. Password sign-in requires confirmation from the server. OpenID Connect requires the server’s generic OpenID Connect option. Separate Google, GitLab and Microsoft 365 sign-in buttons are unsupported.
 
-Paths are case sensitive. Segments can contain ASCII letters, digits and `._~-`. Empty segments, `.`, `..` and percent encoding are unsupported. Password, OpenID Connect and subpath scenarios have synthetic test coverage. Compatibility with individual Mattermost versions, identity providers and proxy configurations still needs real-world verification.
+Paths are case sensitive. Segments can contain ASCII letters, digits and `._~-`. Empty segments, `.`, `..` and percent encoding are unsupported.
+
+We tested 0.60.0 with test accounts on two local Mattermost Team Edition installations. Version 11.7.16 ran at the root and 12.2.0 under `/chat`. Both supported password sign-in, reading messages, WebSocket connections and switching accounts. After one session was revoked, its data remained inaccessible offline and the other account kept working.
+
+Features depend on server configuration and licensing. Both installations rejected requests for scheduled messages and channel bookmarks. Check SAML, OpenID Connect and other proxy configurations with your provider.
 
 ### Accounts and notifications
 

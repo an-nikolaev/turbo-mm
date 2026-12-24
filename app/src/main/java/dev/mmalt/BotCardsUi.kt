@@ -65,14 +65,15 @@ internal fun BotCards(post: ChatPost) {
                     CardLabel(card.author, card.authorLink, type.labelLarge)
                 }
             }
-            if (showThumb && (card.title.isNotBlank() || card.text.isNotBlank())) {
+            val besideText = card.title.isNotBlank() || card.text.isNotBlank()
+            if (showThumb && besideText && LocalDensity.current.fontScale <= 1.3f) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { CardBody(card) }
                     CardPicture(card.thumbUrl, gallery, small = true)
                 }
             } else {
                 CardBody(card)
-                if (showThumb) CardPicture(card.thumbUrl, gallery, small = showImage)
+                if (showThumb) CardPicture(card.thumbUrl, gallery, small = showImage || besideText)
             }
             if (card.fields.isNotEmpty()) CardFields(card.fields)
             if (showImage) CardPicture(card.imageUrl, gallery, small = false)
@@ -110,7 +111,10 @@ private fun CardLabel(text: String, link: String, style: TextStyle) {
         return
     }
     val follow = LocalChatLink.current
-    val tap = if (target == null) Modifier else Modifier.clickable { follow(target) }
+    val ui = LocalStrings.current
+    val tap = if (target == null) Modifier else Modifier.clickable(
+        onClickLabel = if (target is ChatLink.Channel) ui.channelText("Открыть канал", "Open channel") else ui.goToMessage,
+    ) { follow(target) }
     MarkdownCardLabel(text, style, colors.primary, tap, wholeLink = true,
         external = if (target == null) url?.toString() else null)
 }

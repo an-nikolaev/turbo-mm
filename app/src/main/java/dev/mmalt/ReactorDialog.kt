@@ -17,9 +17,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,15 +49,16 @@ internal fun ReactorDialog(
     // The chat behind the dialog may already be using all its animation slots.
     val animations = remember { Semaphore(6) }
     Dialog(onDismissRequest = dismiss) {
+        val largeText = LocalDensity.current.fontScale > 1.2f
         Surface(Modifier.fillMaxWidth().testTag("reactor-dialog"), shape = RoundedCornerShape(24.dp),
             color = colors.surfaceContainerHigh) {
             Column(Modifier.heightIn(max = 540.dp).padding(vertical = 8.dp)) {
                 Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text(ui.channelText("Реакции", "Reactions"), Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleLarge)
-                    if (tabs.size == 1) ReactionLabel(current, ids.size, catalog, animations)
-                    TextButton(onClick = dismiss, modifier = Modifier.testTag("reactor-close")) { Text(ui.close) }
+                    Text(ui.reactionFeed, Modifier.weight(1f).semantics { heading() },
+                        style = if (largeText) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge)
+                    if (tabs.size == 1 && !largeText) ReactionLabel(current, ids.size, catalog, animations)
+                    ReactionCloseButton(dismiss, Modifier.testTag("reactor-close"))
                 }
                 if (tabs.size > 1) {
                     val position = tabs.indexOf(current)
@@ -85,9 +88,15 @@ internal fun ReactorDialog(
                     }
                 }
                 key(current) {
-                    Text(":$current:", Modifier.fillMaxWidth().padding(horizontal = 20.dp)
-                        .horizontalScroll(rememberScrollState()).testTag("reactor-emoji-name"),
-                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (tabs.size == 1 && largeText) {
+                            ReactionLabel(current, ids.size, catalog, animations)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(":$current:", Modifier.weight(1f).horizontalScroll(rememberScrollState())
+                            .testTag("reactor-emoji-name"),
+                            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    }
                     HorizontalDivider(Modifier.padding(vertical = 6.dp))
                     LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).testTag("reactor-list")) {
                         items(ids, key = { it }) { id ->

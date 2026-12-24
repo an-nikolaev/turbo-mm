@@ -152,7 +152,7 @@ private fun NotificationDetails(dismiss: () -> Unit) {
             status = BackgroundChecks.diagnostics(context)
             allowed = BackgroundChecks.allowed(context)
         }
-        val store = BackgroundChecks.prefs(context)
+        val store = BackgroundChecks.status(context)
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, name ->
             if (name == "attempt") refresh()
         }

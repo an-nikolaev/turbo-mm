@@ -47,6 +47,14 @@ internal object BackgroundChecks {
     @Volatile private var foregroundAccount: String? = null
 
     internal fun prefs(context: Context) = context.getSharedPreferences("background-checks", Context.MODE_PRIVATE)
+    // SharedPreferences rewrites its entire XML on a timestamp change. Keep frequent status
+    // updates away from the much larger membership snapshot, including quiet/failed ticks.
+    internal fun status(context: Context) = context.getSharedPreferences("background-check-status", Context.MODE_PRIVATE)
+
+    private fun history(context: Context, generation: String?): SharedPreferences =
+        status(context).takeIf { generation != null && it.getString(GENERATION, null) == generation }
+            ?: prefs(context) // Existing installation, before the first check after upgrade.
+
     internal fun strings(context: Context): UiStrings {
         val language = context.getSharedPreferences("appearance", Context.MODE_PRIVATE).getString("language", null)
         return (AppLanguage.entries.find { it.name == language } ?: AppLanguage.System)
@@ -153,8 +161,9 @@ internal object BackgroundChecks {
             val job = context.getSystemService(JobScheduler::class.java)?.getPendingJob(PERIODIC)
             job != null && contains(GENERATION) && job.intervalMillis == subscriptions(context).minOf { it.minutes } * 60_000L
         }.getOrDefault(false)
-        CheckDiagnostics(CheckResult.entries.find { it.name == getString("result", null) },
-            getLong("attempt", 0), getLong("last", 0), scheduled)
+        val last = history(context, getString(GENERATION, null))
+        CheckDiagnostics(CheckResult.entries.find { it.name == last.getString("result", null) },
+            last.getLong("attempt", 0), last.getLong("last", 0), scheduled)
     }
 
     @Synchronized
@@ -204,6 +213,7 @@ internal object BackgroundChecks {
         val edit = prefs(context).edit().clear()
         if (keepOptions) edit.withOptions(options(context))
         edit.apply()
+        status(context).edit().clear().apply()
         runCatching { clearNotice(context) }
     }
 
@@ -230,12 +240,16 @@ internal object BackgroundChecks {
     private fun active(context: Context, generation: String) =
         prefs(context).getString(GENERATION, null) == generation && allowed(context)
 
-    private fun SharedPreferences.Editor.result(value: CheckResult) =
-        putString("result", value.name).putLong("attempt", System.currentTimeMillis())
+    private fun SharedPreferences.Editor.result(value: CheckResult, now: Long) =
+        putString("result", value.name).putLong("attempt", now)
 
     @Synchronized
-    private fun record(store: SharedPreferences, generation: String, result: CheckResult) {
-        if (store.getString(GENERATION, null) == generation) store.edit().result(result).apply()
+    private fun record(context: Context, generation: String, result: CheckResult) {
+        if (prefs(context).getString(GENERATION, null) != generation) return
+        val now = System.currentTimeMillis()
+        val last = if (result == CheckResult.Baseline || result == CheckResult.Updated) now
+            else history(context, generation).getLong("last", 0)
+        status(context).edit().putString(GENERATION, generation).result(result, now).putLong("last", last).apply()
     }
 
     suspend fun run(context: Context, params: JobParameters) {
@@ -244,7 +258,7 @@ internal object BackgroundChecks {
 
     internal suspend fun runBatch(
         context: Context, requests: PersistableBundle?,
-        fetch: suspend (ServerSession) -> List<BackgroundUnread> = ::fetchBackgroundUnread,
+        fetch: suspend (ServerSession) -> List<BackgroundUnread> = BackgroundTransport()::fetchBackgroundUnread,
     ) {
         val enrolled = synchronized(this) { subscriptions(context, includeCurrent = false) }
         val shortest = enrolled.minOfOrNull { it.minutes } ?: return
@@ -259,7 +273,7 @@ internal object BackgroundChecks {
                         onExpired = { clear(scope, false); expired = true }, fetch = fetch)
                 } catch (_: Exception) {
                     currentCoroutineContext().ensureActive()
-                    record(prefs(scope), generation, CheckResult.Failed)
+                    record(scope, generation, CheckResult.Failed)
                 }
             }
         } finally {
@@ -272,36 +286,49 @@ internal object BackgroundChecks {
         context: Context, generation: String, initial: Boolean, manual: Boolean,
         load: () -> ServerSession? = { AccountStore(context).session(context.accountKey).load() },
         pace: Boolean = false, onExpired: () -> Unit = { disable(context) },
-        fetch: suspend (ServerSession) -> List<BackgroundUnread> = ::fetchBackgroundUnread,
+        fetch: suspend (ServerSession) -> List<BackgroundUnread> = BackgroundTransport()::fetchBackgroundUnread,
     ) = serial.withLock {
         val store = prefs(context)
-        if (pace && !backgroundCheckDue(options(context).intervalMinutes, store.getLong("attempt", 0))) {
+        val history = history(context, generation)
+        val attempt = history.getLong("attempt", 0)
+        if (pace && !backgroundCheckDue(options(context).intervalMinutes, attempt)) {
             return@withLock
         }
         if (!active(context, generation)) {
-            record(store, generation, CheckResult.Blocked)
+            record(context, generation, CheckResult.Blocked)
             return@withLock
         }
         if (!manual && store.contains("snapshot") && options(context).silent()) {
-            record(store, generation, CheckResult.Quiet)
+            record(context, generation, CheckResult.Quiet)
             return@withLock
+        }
+        // The initial and periodic jobs can run back to back when connectivity returns.
+        // Coalesce duplicate failed requests as we already do successful ones.
+        if (!manual && System.currentTimeMillis() - attempt in 0L until 60_000L) {
+            when (history.getString("result", null)) {
+                CheckResult.Network.name, CheckResult.Server.name, CheckResult.Incomplete.name, CheckResult.Failed.name ->
+                    return@withLock
+            }
         }
         val session = runCatching { load() }.getOrNull()
         if (session == null) {
-            record(store, generation, CheckResult.Session)
+            record(context, generation, CheckResult.Session)
             return@withLock
         }
         // A new login or server must never inherit counts from the previous one.
         val owner = session.backgroundOwner()
         fun stillOwner() = runCatching { load()?.backgroundOwner() }.getOrNull() == owner
-        val previous = if (store.getString("owner", null) == owner)
-            decodeBackgroundUnread(store.getString("snapshot", null))?.takeIf { it.isNotEmpty() } else null
-        if (!manual && previous != null) {
-            if (initial || System.currentTimeMillis() - store.getLong("last", 0) in 0L until 60_000L) return@withLock
+        val baseline = if (store.getString("owner", null) == owner) store.getString("snapshot", null) else null
+        val previous by lazy(LazyThreadSafetyMode.NONE) {
+            decodeBackgroundUnread(baseline)?.takeIf { it.isNotEmpty() }
+        }
+        if (!manual) {
+            val recent = System.currentTimeMillis() - history.getLong("last", 0) in 0L until 60_000L
+            if ((initial || recent) && previous != null) return@withLock
             // A partial read can lower the baseline and reveal a later delivery (5 -> 1 -> 2).
             // Keep tracking muted and disabled categories too, since their settings can change.
-            if (foregroundAccount == context.accountKey && previous.all { it.direct == 0L && it.mentions == 0L }) {
-                record(store, generation, CheckResult.Foreground)
+            if (foregroundAccount == context.accountKey && previous?.all { it.direct == 0L && it.mentions == 0L } == true) {
+                record(context, generation, CheckResult.Foreground)
                 return@withLock
             }
         }
@@ -322,20 +349,26 @@ internal object BackgroundChecks {
                 if (revoked) withContext(NonCancellable + Dispatchers.IO) {
                     BackgroundExpiry.finish(context, owner)
                 }
-            } else record(store, generation, CheckResult.Server)
+            } else record(context, generation, CheckResult.Server)
             return@withLock
         } catch (_: IncompleteMemberships) {
-            record(store, generation, CheckResult.Incomplete)
+            record(context, generation, CheckResult.Incomplete)
             return@withLock
         } catch (_: IOException) {
-            record(store, generation, CheckResult.Network)
+            record(context, generation, CheckResult.Network)
             return@withLock
         } catch (error: Exception) {
             currentCoroutineContext().ensureActive()
-            record(store, generation, CheckResult.Failed)
+            record(context, generation, CheckResult.Failed)
             return@withLock
         }
         val snapshot = encodeBackgroundUnread(rows)
+        // Most unchanged checks need no JSON decoding. The server can reorder memberships
+        // between responses, so compare the sets before rewriting a reordered snapshot.
+        val unchanged = snapshot == baseline || previous?.let {
+            it.size == rows.size && it.toHashSet() == rows.toHashSet()
+        } == true
+        val first = !unchanged && previous == null
         currentCoroutineContext().ensureActive()
         if (!stillOwner()) return@withLock
         synchronized(this) {
@@ -343,30 +376,35 @@ internal object BackgroundChecks {
             val policy = options(context)
             // Recheck after IO. A periodic task can straddle the quiet-hours boundary.
             val quiet = policy.silent()
-            if (previous != null && !manual && quiet) {
-                record(store, generation, CheckResult.Quiet)
+            if (!first && !manual && quiet) {
+                record(context, generation, CheckResult.Quiet)
                 return@withLock
             }
-            val notice = backgroundNotice(previous, rows, policy)
             val existing = target(store)
+            val stale = existing != null && (first ||
+                rows.none { it.channelId == existing.channelId && policy.accepts(it) })
+            if (unchanged && !stale) {
+                record(context, generation, CheckResult.Updated)
+                return@withLock
+            }
+            val notice = if (unchanged) null else backgroundNotice(previous, rows, policy)
             val edit = store.edit()
-            if (foregroundAccount != context.accountKey && !quiet && !manual && notice.target != null) {
+            if (foregroundAccount != context.accountKey && !quiet && !manual && notice?.target != null) {
                 val key = UUID.randomUUID().toString()
                 try {
                     notify(context, notice.delta, key)
                 } catch (_: RuntimeException) {
-                    record(store, generation, CheckResult.Failed)
+                    record(context, generation, CheckResult.Failed)
                     return@withLock
                 }
                 edit.putString(KEY, key).putString(TARGET, encodeBackgroundUnread(listOf(notice.target)))
-            } else if (existing != null && (previous == null ||
-                rows.none { it.channelId == existing.channelId && policy.accepts(it) })) {
+            } else if (stale) {
                 clearNotice(context)
                 edit.remove(KEY).remove(TARGET)
             }
-            edit.result(if (previous == null) CheckResult.Baseline else CheckResult.Updated)
-                .putString("owner", owner).putString("snapshot", snapshot)
-                .putLong("last", System.currentTimeMillis()).apply()
+            if (!unchanged) edit.putString("owner", owner).putString("snapshot", snapshot)
+            edit.apply()
+            record(context, generation, if (first) CheckResult.Baseline else CheckResult.Updated)
         }
     }
 

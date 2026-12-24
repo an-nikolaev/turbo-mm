@@ -1,6 +1,6 @@
 # Contributing to Turbo MM
 
-[English README](README.en.md) · [Русский](README.md) · [Privacy](PRIVACY.md)
+[English README](README.en.md) · [Инструкция на русском](CONTRIBUTING.ru.md) · [Privacy](PRIVACY.md)
 
 Reports and pull requests are welcome in English or Russian. This is an unofficial Android client. The [functional specification](specs/README.md) describes the intended behavior in Russian.
 
@@ -23,12 +23,30 @@ The [Android workflow](.github/workflows/android.yml) runs unit tests and lint, 
 
 To check a published APK against its source tag, follow [Build verification](docs/verification.en.md). You can reproduce the release and verify the GitHub attestation without access to the private signing key.
 
-Use a test emulator or dedicated Android device. The debug package is `dev.mmalt.debug`. Keep real accounts out of that installation. From the project root run the relevant checks.
+Use JDK 21, Android SDK Platform 36 and Build Tools 36.0.0. Use a fresh emulator or dedicated Android device. The debug package is `dev.mmalt.debug`. Keep real accounts out of that installation. Some tests remove local test data. From the project root run the relevant checks.
 
 ```sh
-./gradlew :app:testDebugUnitTest :app:lintDebug
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebugAndroidTest
 ./gradlew :app:connectedDebugAndroidTest
 ```
+
+For a focused test, supply the class and, optionally, the method. For example, this checks that a burst of sends refreshes just the affected chat even if the socket echo never arrives.
+
+```sh
+./gradlew :app:connectedDebugAndroidTest \
+  '-Pandroid.testInstrumentationRunnerArguments.class=dev.mmalt.ReadSyncTest#sentBurstSharesASingleTargetedReadEvenWithoutASocketEcho'
+```
+
+Check skipped tests as well as failures. Notification tests cover both permission states. Use a dedicated test installation, grant notifications for the scheduling cases and deny them for the permission test. The [Russian acceptance scenarios](specs/acceptance.md) give inputs and expected results.
+
+## Pick checks for your change
+
+| Change | Try | Expected result |
+| --- | --- | --- |
+| Sign-in or networking | Use two test servers, one at the domain root and one under `/chat`. Switch twice and revoke one session. | Every request keeps its server path. The other account stays usable. Revoked data cannot be reopened offline. |
+| Sending or attachments | Lose the response after the server receives a post. Interrupt a file download and change the file version on resume. | A lost response never duplicates the post. A download never joins bytes from different versions. |
+| Background work | Check two accounts with different intervals. Repeat with a network error on one account. | Each account follows its schedule. A failure does not suppress the other account. |
+| UI or navigation | Try English and Russian at default and doubled font size. Try TalkBack, disabled animations and a cancelled swipe. | Essential actions remain reachable, link targets are distinguishable, and cancelling a gesture leaves the message untouched. |
 
 A test double cannot establish compatibility with a particular identity provider or proxy. When testing against an authorized server, use a test account and a designated test channel. Record only the configuration and outcome, without identifying details.
 

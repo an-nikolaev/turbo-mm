@@ -8,6 +8,23 @@ internal interface ChatFactory {
     fun clear()
 }
 
+// A failure keeps the slot available for retry. Still remove every independent group of files.
+internal class AccountCleanup {
+    private var failure: Exception? = null
+
+    fun attempt(remove: () -> Unit) {
+        try {
+            remove()
+        } catch (e: Exception) {
+            if (failure == null) failure = e
+        }
+    }
+
+    fun finish() {
+        failure?.let { throw it }
+    }
+}
+
 internal class ReaderFeatures(
     val sidebar: SidebarReader,
     val threads: ThreadReader,
@@ -112,23 +129,21 @@ internal class PhoneChats(
     }
 
     fun clearFiles() {
-        try {
+        val cleanup = AccountCleanup()
+        cleanup.attempt {
             val name = context.accountDatabase
             if (context.getDatabasePath(name).exists()) check(context.deleteDatabase(name))
-        } finally {
-            try {
-                ChatMedia.clear(context)
-                AttachmentReader.clear(context)
-            } finally {
-                // Both logout and background expiry arrive here after cancelling reminders and
-                // checks. Wait for their queued apply() writes so an empty XML cannot reappear.
-                var removed = true
-                for (name in listOf("media", "todos", "background-checks")) {
-                    context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
-                    if (!context.deleteSharedPreferences(name)) removed = false
-                }
-                check(removed)
+        }
+        cleanup.attempt { ChatMedia.clear(context) }
+        cleanup.attempt { AttachmentReader.clear(context) }
+        // Both logout and background expiry arrive here after cancelling reminders and
+        // checks. Wait for their queued apply() writes so an empty XML cannot reappear.
+        for (name in listOf("media", "todos", "background-checks", "background-check-status")) {
+            cleanup.attempt {
+                context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
+                check(context.deleteSharedPreferences(name))
             }
         }
+        cleanup.finish()
     }
 }

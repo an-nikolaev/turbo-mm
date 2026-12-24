@@ -24,8 +24,22 @@ class BackgroundExpiryTest {
     private val first = accounts.newKey()
     private val second = accounts.newKey()
     private val todo = Todo("p".repeat(26), "c".repeat(26), 1, dueAt = 2)
+    private val attachmentDirs = listOf("opened-attachments", "incomplete-attachments", "photo-edits")
+    private fun attachment(key: String, dir: String) =
+        File(app.forAccount(key).accountCache(dir), if (dir == "incomplete-attachments") "sample/part" else "sample")
     private fun media(key: String) = File(app.forAccount(key).accountCache("chat-media"), "cached")
     private fun db(key: String) = app.getDatabasePath(app.forAccount(key).accountDatabase)
+
+    private suspend fun blockDeletion(file: File, test: suspend () -> Unit) {
+        val directory = file.parentFile!!
+        assertTrue(directory.setWritable(false, false))
+        try {
+            assertFalse(file.delete())
+            test()
+        } finally {
+            assertTrue(directory.setWritable(true, true))
+        }
+    }
 
     private fun fixture(test: suspend (LoginViewModel) -> Unit) = runBlocking<Unit> {
         assumeTrue(root.packageName.endsWith(".debug") && BackgroundChecks.allowed(root))
@@ -43,7 +57,14 @@ class BackgroundExpiryTest {
                 accounts.add(session, key)
                 val scope = app.forAccount(key)
                 media(key).apply { parentFile!!.mkdirs() }.writeText(key)
+                for (dir in attachmentDirs) {
+                    val file = attachment(key, dir)
+                    file.parentFile!!.mkdirs()
+                    file.writeText(key)
+                    if (dir == "incomplete-attachments") File(file.parentFile, "stamp").writeText(key)
+                }
                 scope.getSharedPreferences("media", 0).edit().putString("test-owner", key).apply()
+                assertTrue(BackgroundChecks.status(scope).edit().putString("status-owner", key).commit())
                 db(key).apply { parentFile!!.mkdirs() }.createNewFile()
                 scope.getSharedPreferences("todos", 0).edit().putString("owner", session.backgroundOwner())
                     .putString("self", session.userId).putString("post:${todo.postId}", todo.encode())
@@ -84,13 +105,19 @@ class BackgroundExpiryTest {
         val scope = app.forAccount(key)
         assertNull(accounts.session(key).load())
         assertFalse(BackgroundChecks.enabled(scope))
-        for (name in listOf("media", "todos", "background-checks")) {
+        for (name in listOf("media", "todos", "background-checks", "background-check-status")) {
             assertTrue(scope.getSharedPreferences(name, 0).all.isEmpty())
             assertFalse(File(root.dataDir, "shared_prefs/$name.$key.xml").exists())
         }
         assertEquals(other, app.forAccount(other).getSharedPreferences("media", 0).getString("test-owner", null))
+        assertEquals(other, BackgroundChecks.status(app.forAccount(other)).getString("status-owner", null))
         assertFalse(db(key).exists())
         assertFalse(media(key).exists())
+        for (dir in attachmentDirs) {
+            assertFalse(attachment(key, dir).exists())
+            // Opening a reader always retires files handed to external viewers.
+            if (dir != "opened-attachments") assertEquals(other, attachment(other, dir).readText())
+        }
         assertEquals(listOf(other), accounts.keys())
         assertEquals(other, accounts.activeKey())
         assertTrue(TodoReminders.acceptsTap(app.forAccount(other), todo.key))
@@ -104,6 +131,58 @@ class BackgroundExpiryTest {
         assertCleared(first, second)
         assertFalse(login.multiple)
         assertSame(original, login.reader)
+    }
+
+    @Test fun failedAttachmentDeletionKeepsSlotForLogoutRetry() = fixture { login ->
+        val blocked = attachment(second, "incomplete-attachments")
+        blockDeletion(blocked) {
+            withContext(Dispatchers.Main) { login.signOut() }
+            withTimeout(10_000) { login.phase.first { it == LoginPhase.StorageError } }
+            assertNull(login.reader)
+            assertNull(accounts.session(second).load())
+            assertTrue(second in accounts.keys())
+            assertTrue(blocked.exists())
+            assertFalse(attachment(second, "opened-attachments").exists())
+            assertFalse(attachment(second, "photo-edits").exists())
+            assertFalse(media(second).exists())
+            assertFalse(db(second).exists())
+        }
+        withContext(Dispatchers.Main) { login.retry() }
+        withTimeout(10_000) { login.phase.first { it == LoginPhase.SignedIn && login.accountKey == first } }
+        assertCleared(second, first)
+    }
+
+    @Test fun failedMediaDeletionStillClearsAttachmentsAndAllowsExpiryRetry() = fixture { login ->
+        val owner = checkNotNull(accounts.session(first).load()).backgroundOwner()
+        val original = login.reader
+        blockDeletion(media(first)) {
+            check(first)
+            assertNull(accounts.session(first).load())
+            assertTrue(first in accounts.keys())
+            assertTrue(media(first).exists())
+            for (dir in attachmentDirs) assertFalse(attachment(first, dir).exists())
+            assertFalse(db(first).exists())
+            assertTrue(BackgroundChecks.status(app.forAccount(first)).all.isEmpty())
+        }
+        BackgroundExpiry.finish(app.forAccount(first), owner)
+        assertCleared(first, second)
+        assertSame(original, login.reader)
+    }
+
+    @Test fun selectingAnExpiredInactiveAccountRetriesCleanupAndReturnsToTheValidAccount() = fixture { login ->
+        val blocked = attachment(first, "photo-edits")
+        blockDeletion(blocked) {
+            check(first)
+            assertNull(accounts.session(first).load())
+            assertTrue(accounts.labels().any { it.key == first && it.site.isEmpty() })
+            assertTrue(blocked.exists())
+            assertEquals(second, login.accountKey)
+        }
+        withContext(Dispatchers.Main) { login.switchAccount(first) }
+        withTimeout(10_000) { login.phase.first { it == LoginPhase.SignedIn && login.accountKey == second } }
+        assertNotNull(login.reader)
+        assertFalse(login.multiple)
+        assertCleared(first, second)
     }
 
     @Test fun pausedReaderClosesAndReturnsToOtherAccountOffline() = fixture { login ->

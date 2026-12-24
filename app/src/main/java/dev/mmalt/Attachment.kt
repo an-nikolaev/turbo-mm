@@ -1,6 +1,9 @@
 package dev.mmalt
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
@@ -26,6 +29,7 @@ import kotlin.coroutines.resumeWithException
 internal data class Attachment(val id: String, val name: String, val size: Long = -1L)
 
 private val fileId = Regex("[a-zA-Z0-9]{26}")
+private const val MAX_DOWNLOAD_REQUESTS = 256
 private val unsafeName = Regex("[\\p{Cc}\\p{Cf}/\\\\\":*?<>|]")
 
 // Untrusted names are display labels only. Never use them as local paths or URL components.
@@ -146,30 +150,69 @@ internal class AttachmentApi(client: OkHttpClient, private val token: String) {
     }
 
     suspend fun downloadTo(
-        file: Attachment, cache: File, target: File, progress: (TransferProgress) -> Unit,
+        file: Attachment, cache: File, target: File, beforeRequest: () -> Unit = {},
+        progress: (TransferProgress) -> Unit,
     ) = withContext(Dispatchers.IO) {
         require(fileId.matches(file.id))
         val part = AttachmentPart(cache, origin, token, file)
         part.locked {
-            slots.withPermit {
-                // Cancel the socket at once but keep the file locked until the writer actually exits.
-                suspendCancellableCoroutine<Unit> { pending ->
-                    try {
+            var retried = false
+            var lastStaleRange: String? = null
+            // Limit even valid responses in case a proxy repeatedly sends tiny ranges.
+            repeat(MAX_DOWNLOAD_REQUESTS) {
+                val complete = try {
+                    slots.withPermit {
+                        currentCoroutineContext().ensureActive()
+                        beforeRequest()
                         val call = http.newCall(part.request(request("/${file.id}")))
-                        pending.invokeOnCancellation { call.cancel() }
-                        call.execute().use { response ->
-                            if (call.isCanceled()) throw IOException("Cancelled transfer")
-                            part.receive(response, target) {
-                                if (call.isCanceled()) throw IOException("Cancelled transfer")
-                                progress(it)
-                            }
-                        }
-                        pending.resume(Unit)
-                    } catch (e: Exception) {
-                        pending.resumeWithException(e)
+                        readPart(call, part, target, progress)
                     }
+                } catch (e: StaleRangeConnection) {
+                    currentCoroutineContext().ensureActive()
+                    if (lastStaleRange == e.range) throw e.failure
+                    lastStaleRange = e.range
+                    false
+                } catch (e: AttachmentPart.InterruptedRead) {
+                    currentCoroutineContext().ensureActive()
+                    if (retried || !part.canResume()) throw e.failure
+                    retried = true
+                    delay(350)
+                    false
+                }
+                if (complete) return@locked
+            }
+            throw IOException("Too many partial responses")
+        }
+    }
+
+    private class StaleRangeConnection(val range: String, val failure: IOException) : IOException(failure)
+
+    // Cancel the socket at once but keep the file locked until the writer actually exits.
+    private suspend fun readPart(
+        call: Call, part: AttachmentPart, target: File, progress: (TransferProgress) -> Unit,
+    ) = suspendCancellableCoroutine<Boolean> { pending ->
+        pending.invokeOnCancellation { call.cancel() }
+        try {
+            val response = try {
+                call.execute()
+            } catch (e: IOException) {
+                // Some proxies close the socket after each block without announcing it.
+                // Retry a resumed GET once at this offset, only before receiving headers.
+                val range = call.request().header("Range")
+                if (range != null && (e is java.io.EOFException || e.cause is java.io.EOFException))
+                    throw StaleRangeConnection(range, e)
+                throw e
+            }
+            val done = response.use {
+                if (call.isCanceled()) throw IOException("Cancelled transfer")
+                part.receive(response, target) {
+                    if (call.isCanceled()) throw IOException("Cancelled transfer")
+                    progress(it)
                 }
             }
+            pending.resume(done)
+        } catch (e: Exception) {
+            pending.resumeWithException(e)
         }
     }
 }

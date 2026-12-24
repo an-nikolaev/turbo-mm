@@ -60,6 +60,18 @@ internal fun WhatsNewDialog(close: () -> Unit) {
         title = { Text(ui.whatsNewTitle) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReleaseHeading("0.60.0")
+                Text(ui.channelText("При выходе или отзыве сессии приложение проверяет удаление локальных вложений. Если часть файлов недоступна, оно очищает остальные данные и сохраняет возможность повторить очистку.",
+                    "When you sign out or a session is revoked, Turbo MM checks that local attachments were removed. If some files are inaccessible, it clears the remaining data and allows cleanup to be retried."))
+                ReleaseHeading("0.59.0")
+                Text(ui.channelText("При крупном шрифте стало больше места для названия чата, времени и реакций. Переходы между вкладками показывают направление. Свайп сообщения можно отменить, вернув палец назад. Через TalkBack удобнее проверять адреса ссылок и выбирать реакции.",
+                    "Larger text gets more room for chat titles, timestamps and reactions. Tab transitions show the direction of travel. Slide back to cancel a message swipe. TalkBack users can inspect links and navigate reactions more easily."))
+                ReleaseHeading("0.58.0")
+                Text(ui.channelText("После смены сети клиент обновляет открытый чат. Если связь оборвалась при скачивании файла, клиент попробует докачать его, когда сервер это поддерживает. Если соединение не удалось установить, очередь сама повторит отправку. При потере ответа сообщение не отправляется повторно.",
+                    "After a network change, Turbo MM refreshes the open chat. Interrupted downloads can resume when the server supports it. The queue retries failed connections but never resends a message automatically if the reply was lost."))
+                ReleaseHeading("0.57.0")
+                Text(ui.channelText("При стабильном соединении несколько отправленных подряд сообщений обновляют список чатов одной проверкой. Фоновые проверки реже записывают данные и повторяют запросы после сбоев.",
+                    "With a live connection, a burst of outgoing messages now shares one chat list refresh. Background checks write less data and avoid duplicate requests after failures."))
                 ReleaseHeading("0.56.0")
                 Text(ui.channelText("Новый адрес Turbo MM на GitHub — an-nikolaev/turbo-mm. Мы перенесли туда обновления и обсуждение проблем. Переустанавливать приложение не нужно.",
                     "Turbo MM has moved to an-nikolaev/turbo-mm on GitHub. Updates and the issue tracker in Settings now use the new repository. No reinstall is needed."))

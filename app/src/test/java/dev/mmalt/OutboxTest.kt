@@ -5,6 +5,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okio.Buffer
@@ -400,7 +401,90 @@ class OutboxTest {
         assertEquals(Delivery.Unconfirmed, box.items.value.single().delivery)
     }
 
-    @Test fun offlineErrorsWaitForDirectoryIncludingRefreshDuringPersistence() = runTest {
+    @Test fun transientConnectFailureRecoversInOrderWithoutARefresh() = runTest {
+        val box = queue {
+            when (calls.size) {
+                1 -> throw UnknownHostException()
+                2 -> throw java.net.NoRouteToHostException()
+                else -> postId
+            }
+        }
+        box.directory(ids, false)
+        box.enqueue(first.copy(target = thread))
+        box.enqueue(second.copy(target = thread))
+        box.directory(ids, true)
+        advanceTimeBy(2_000)
+        assertEquals(listOf(first.id), calls)
+        advanceTimeBy(6_000)
+        assertEquals(listOf(first.id, first.id), calls)
+        runCurrent()
+        assertEquals(listOf(first.id, first.id, first.id, second.id), calls)
+        assertEquals(listOf(thread, thread), sent.map { it.target })
+        assertTrue(store.queued().isEmpty())
+    }
+
+    @Test fun retriesStopUntilFreshDirectoryAndNeverWakeAPausedOrRevokedSession() = runTest {
+        val box = queue { throw ConnectException() }
+        box.directory(ids, true)
+        box.enqueue(first)
+        advanceTimeBy(300_000)
+        assertEquals(4, calls.size)
+        assertEquals(listOf(first), store.queued())
+        box.directory(ids, true)
+        runCurrent()
+        box.pause()
+        advanceTimeBy(60_000)
+        assertEquals(5, calls.size)
+        box.directory(ids, true)
+        runCurrent()
+        box.directory(setOf(other.channelId), true)
+        advanceTimeBy(60_000)
+        assertEquals(6, calls.size)
+        assertTrue(box.items.value.isEmpty())
+    }
+
+    @Test fun pauseDuringConnectAndDiscardDuringDelayDoNotSendAgain() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val box = queue { release.await(); throw ConnectException() }
+        box.directory(ids, true)
+        box.enqueue(first)
+        runCurrent()
+        box.pause()
+        release.complete(Unit)
+        advanceTimeBy(60_000)
+        assertEquals(1, calls.size)
+        box.directory(ids, true)
+        runCurrent()
+        box.change(first, retry = false)
+        advanceTimeBy(60_000)
+        assertEquals(2, calls.size)
+        assertTrue(store.queued().isEmpty())
+    }
+
+    @Test fun lostResponseNeverReplaysThePostAndLateEchoUnblocksTheNextText() = runTest {
+        val box = mediaQueue { request ->
+            val body = checkNotNull(request.body)
+            assertTrue(body.isOneShot())
+            val pending = JSONObject(Buffer().also { body.writeTo(it) }.readUtf8()).getString("pending_post_id")
+            calls += pending
+            if (pending == first.id) throw java.net.SocketTimeoutException("lost response")
+            post(second).toString()
+        }
+        box.directory(ids, false, self)
+        box.enqueue(first)
+        box.enqueue(second)
+        box.directory(ids, true)
+        repeat(3) { advanceTimeBy(60_000); box.directory(ids, true) }
+        runCurrent()
+        assertEquals(listOf(first.id), calls)
+        assertEquals(Delivery.Unconfirmed, box.items.value.first().delivery)
+        box.confirm(checkNotNull(post(first).put("pending_post_id", first.id).receipt()))
+        runCurrent()
+        assertEquals(listOf(first.id, second.id), calls)
+        assertTrue(store.queued().isEmpty())
+    }
+
+    @Test fun freshDirectoryBypassesBackoffIncludingRefreshDuringPersistence() = runTest {
         val writing = CompletableDeferred<Unit>()
         val box = queue {
             when (calls.size) {

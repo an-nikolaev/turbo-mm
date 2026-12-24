@@ -1,7 +1,7 @@
 package dev.mmalt
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.*
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
@@ -9,10 +9,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -30,6 +33,48 @@ class ComposerShortcutsTest {
         assertEquals("", token.query)
         assertEquals("alpha @alex omega", token.replace(field.text, "alex").text)
         assertEquals("a @ b", TextFieldValue("a old b", TextRange(5, 2)).insertMention().text)
+    }
+
+    @Test fun narrowLargeTypeComposerKeepsSendAndFormattingReachable() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val cache = object : FeatureCache {
+            override suspend fun read(key: String): String? = null
+            override suspend fun write(key: String, data: String) {}
+            override suspend fun remove(key: String) {}
+        }
+        val target = MessageTarget("c".repeat(26))
+        val composer = MessageComposer(scope, cache, MessageSender { _, _, _ -> error("No sending") }, {})
+        try {
+            compose.setContent {
+                MaterialTheme {
+                    CompositionLocalProvider(LocalComposer provides composer, LocalStrings provides UiStrings.English,
+                        LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                        Box(Modifier.size(240.dp, 148.dp).consumeWindowInsets(WindowInsets.ime)) {
+                            MessageInput(target.channelId)
+                        }
+                    }
+                }
+            }
+            val draft = compose.runOnIdle { composer.open(target) }
+            compose.waitUntil(5000) { !draft.value.loading }
+            compose.runOnIdle { composer.edit(target, "Note") }
+            val toggle = compose.onNodeWithTag("format-toggle")
+            val send = compose.onNodeWithTag("send-message")
+            toggle.assertContentDescriptionEquals("Formatting").performClick()
+            val preview = compose.onNodeWithTag("format-preview")
+                .assertContentDescriptionEquals("Preview").assertIsDisplayed().assertIsEnabled()
+            fun center(tag: SemanticsNodeInteraction) = tag.fetchSemanticsNode().boundsInRoot.center
+            assertEquals(center(toggle).y, center(preview).y, 1f)
+            val position = center(send.assertIsDisplayed().assertIsEnabled())
+            val block = compose.onNodeWithTag("format-Block").performScrollTo()
+                .assertContentDescriptionEquals("Code block").assertIsDisplayed()
+            assertEquals(position, center(send.assertIsDisplayed()))
+            block.performClick()
+            compose.runOnIdle { assertTrue(draft.value.text.contains("```")) }
+            compose.onNodeWithTag("message-input").assertIsDisplayed()
+            toggle.performClick()
+            compose.onNodeWithTag("message-emoji").assertIsDisplayed()
+        } finally { scope.cancel() }
     }
 
     @Test fun toolbarInsertsTokensAndHonoursServerCapabilityAndThreadBoundary() {

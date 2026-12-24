@@ -102,13 +102,13 @@ class BackgroundJobTest {
             assertNull(first.getString("one_time", null))
             assertNull(second.getString("one_time", null))
             BackgroundChecks.foreground(a, true)
-            first.edit().putLong("last", 1).apply()
+            BackgroundChecks.status(a).edit().putLong("last", 1).apply()
             run(1)
             assertTrue(called.isEmpty()) // A is open, B is not due.
             run(1, PersistableBundle().apply { putBoolean(secondGen, true) })
             assertEquals(listOf("person1"), called)
             assertNull(second.getString("one_time", null))
-            second.edit().putLong("last", 1).putLong("attempt", 1).apply()
+            BackgroundChecks.status(b).edit().putLong("last", 1).putLong("attempt", 1).apply()
             run(2)
             assertEquals(listOf("person1"), called)
             val keyB = checkNotNull(second.getString("one_time", null))
@@ -141,13 +141,111 @@ class BackgroundJobTest {
             }
             assertFalse(BackgroundChecks.enabled(a))
             assertEquals(CheckResult.Baseline, BackgroundChecks.diagnostics(b).result)
-            BackgroundChecks.prefs(b).edit().putLong("last", 1).apply()
+            BackgroundChecks.status(b).edit().putLong("last", 1).apply()
             BackgroundChecks.runBatch(app, null) { old ->
                 accounts.session(b.accountKey).save(ServerSession(old.origin, "new-session"))
                 throw ChatHttpException(401)
             }
             assertTrue(BackgroundChecks.enabled(b))
             assertEquals(1L, BackgroundChecks.diagnostics(b).successfulAt)
+        }
+    }
+
+    @Test fun duplicateNetworkFailuresAreCoalescedPerAccountWithoutBlockingManualRefresh() = runBlocking<Unit> {
+        withAccounts { app, a, b ->
+            val first = java.util.UUID.randomUUID().toString()
+            val second = java.util.UUID.randomUUID().toString()
+            BackgroundChecks.prefs(a).edit().putString("generation", first).apply()
+            BackgroundChecks.prefs(b).edit().putString("generation", second).apply()
+            val calls = mutableListOf<String>()
+            val row = BackgroundUnread("c".repeat(26), 1, 0, 0)
+            repeat(10) {
+                BackgroundChecks.runBatch(app, null) { session ->
+                    calls.add(session.username)
+                    if (session.username == "person0") throw java.io.IOException()
+                    listOf(row)
+                }
+            }
+            assertEquals(listOf("person0", "person1"), calls)
+            assertEquals(CheckResult.Network, BackgroundChecks.diagnostics(a).result)
+            assertEquals(CheckResult.Baseline, BackgroundChecks.diagnostics(b).result)
+            BackgroundChecks.runBatch(app, PersistableBundle().apply { putBoolean(first, true) }) { session ->
+                calls.add(session.username)
+                listOf(row)
+            }
+            assertEquals(listOf("person0", "person1", "person0"), calls)
+            assertEquals(CheckResult.Baseline, BackgroundChecks.diagnostics(a).result)
+        }
+    }
+
+    @Test fun repeatedChecksLeaveLargeSnapshotsAloneAndDropStaleNotices() = runBlocking<Unit> {
+        withAccounts { app, a, b ->
+            val first = BackgroundChecks.prefs(a)
+            val second = BackgroundChecks.prefs(b)
+            val requests = PersistableBundle()
+            for (store in listOf(first, second)) {
+                val generation = java.util.UUID.randomUUID().toString()
+                store.edit().putString("generation", generation).apply()
+                requests.putBoolean(generation, true)
+            }
+            val rows = List(1000) { BackgroundUnread(it.toString().padStart(26, 'a'), 1, 0, 0, 2) }
+            BackgroundChecks.runBatch(app, requests) { rows }
+            val initial = first.all
+            val other = second.all
+            assertTrue(checkNotNull(first.getString("snapshot", null)).length > 40_000)
+            var calls = 0
+            repeat(6) { index ->
+                BackgroundChecks.runBatch(app, requests) {
+                    calls++
+                    if (index % 2 == 0) rows else rows.asReversed()
+                }
+                assertEquals(initial, first.all)
+                assertEquals(other, second.all)
+            }
+            assertEquals(12, calls)
+            assertEquals(CheckResult.Updated, BackgroundChecks.diagnostics(a).result)
+            assertEquals(CheckResult.Updated, BackgroundChecks.diagnostics(b).result)
+
+            // A change to a single count is meaningful. The other user's baseline stays untouched.
+            val changed = rows.dropLast(1) + rows.last().copy(direct = 1)
+            BackgroundChecks.runBatch(app, requests) { if (it.username == "person0") changed else rows }
+            assertEquals(changed, decodeBackgroundUnread(first.getString("snapshot", null)))
+            assertEquals(other, second.all)
+
+            // Simulate a leftover target from a policy that no longer accepts DMs.
+            first.edit().putBoolean("direct", false).putString("one_time", java.util.UUID.randomUUID().toString())
+                .putString("destination", encodeBackgroundUnread(listOf(changed.last()))).apply()
+            BackgroundChecks.runBatch(app, requests) { if (it.username == "person0") changed else rows }
+            assertFalse(first.contains("one_time"))
+            assertFalse(first.contains("destination"))
+        }
+    }
+
+    @Test fun legacySuccessAndPacingSurviveUpgradeAndFailureButNotANewSubscription() = runBlocking<Unit> {
+        withAccounts { app, a, b ->
+            val first = java.util.UUID.randomUUID().toString()
+            val second = java.util.UUID.randomUUID().toString()
+            val store = BackgroundChecks.prefs(b)
+            val session = checkNotNull(AccountStore(app).session(b.accountKey).load())
+            val row = BackgroundUnread("c".repeat(26), 1, 1, 0)
+            BackgroundChecks.prefs(a).edit().putString("generation", first).apply()
+            store.edit().putString("generation", second).putInt("interval", 60)
+                .putString("owner", session.backgroundOwner()).putString("snapshot", encodeBackgroundUnread(listOf(row)))
+                .putString("result", "Updated").putLong("attempt", System.currentTimeMillis()).putLong("last", 42L).apply()
+            val legacy = store.all
+            val calls = mutableListOf<String>()
+            BackgroundChecks.runBatch(app, null) { calls.add(it.username); listOf(row) }
+            assertEquals(listOf("person0"), calls)
+            assertEquals(42L, BackgroundChecks.diagnostics(b).successfulAt)
+            BackgroundChecks.runBatch(app, PersistableBundle().apply { putBoolean(second, true) }) {
+                throw IncompleteMemberships()
+            }
+            assertEquals(legacy, store.all)
+            assertEquals(CheckResult.Incomplete, BackgroundChecks.diagnostics(b).result)
+            assertEquals(42L, BackgroundChecks.diagnostics(b).successfulAt)
+            BackgroundChecks.disable(b)
+            assertTrue(BackgroundChecks.status(b).all.isEmpty())
+            assertEquals(0L, BackgroundChecks.diagnostics(b).successfulAt)
         }
     }
 
@@ -270,7 +368,7 @@ class BackgroundJobTest {
             assertEquals(1, requests)
             assertEquals(CheckResult.Baseline, BackgroundChecks.diagnostics(context).result)
             val snapshot = prefs.getString("snapshot", null)
-            prefs.edit().putLong("last", 42L).apply()
+            BackgroundChecks.status(context).edit().putLong("last", 42L).apply()
             current = previous.copy(direct = 3)
             runCheck()
             assertEquals(1, requests)
@@ -292,7 +390,7 @@ class BackgroundJobTest {
             assertFalse(prefs.contains("one_time"))
             assertTrue(BackgroundChecks.update(context, NotificationOptions()))
             BackgroundChecks.foreground(context, false)
-            prefs.edit().putLong("last", 42L).apply()
+            BackgroundChecks.status(context).edit().putLong("last", 42L).apply()
             runCheck()
             assertEquals(3, requests)
             assertFalse(prefs.contains("one_time"))
@@ -325,7 +423,7 @@ class BackgroundJobTest {
         val room = BackgroundUnread("r".repeat(26), 10, 0, 1, 20)
         fun snapshot() = decodeBackgroundUnread(prefs.getString("snapshot", null))
         suspend fun scheduled(row: BackgroundUnread) {
-            prefs.edit().putLong("last", 42L).apply()
+            BackgroundChecks.status(context).edit().putLong("last", 42L).apply()
             BackgroundChecks.check(context, generation, initial = false, manual = false, load = { session }) {
                 listOf(row)
             }

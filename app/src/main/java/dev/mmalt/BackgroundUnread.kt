@@ -101,11 +101,17 @@ internal fun backgroundNotice(
     return BackgroundNotice(BackgroundDelta(direct, mentions), target)
 }
 
-internal fun encodeBackgroundUnread(rows: List<BackgroundUnread>): String {
-    val data = JSONArray()
-    for (row in rows) data.put(JSONArray().put(row.channelId).put(row.lastViewedAt).put(row.direct)
-        .put(row.mentions).put(row.lastUpdateAt).put(row.muted))
-    return data.toString()
+// Keep the existing JSON format without allocating a nested JSONArray per membership.
+// BackgroundUnread restricts channel IDs to ASCII alphanumerics, all other fields are primitives.
+internal fun encodeBackgroundUnread(rows: List<BackgroundUnread>): String = buildString {
+    append('[')
+    for ((index, row) in rows.withIndex()) {
+        if (index != 0) append(',')
+        append("[\"").append(row.channelId).append("\",").append(row.lastViewedAt)
+            .append(',').append(row.direct).append(',').append(row.mentions)
+            .append(',').append(row.lastUpdateAt).append(',').append(row.muted).append(']')
+    }
+    append(']')
 }
 
 internal fun decodeBackgroundUnread(data: String?): List<BackgroundUnread>? {
@@ -157,8 +163,17 @@ internal fun backgroundMemberships(source: BufferedSource, expectedUserId: Strin
 
 internal class IncompleteMemberships : IOException("Incomplete membership response")
 
-internal suspend fun fetchBackgroundUnread(session: ServerSession): List<BackgroundUnread> {
-    val call = Mattermost(session.origin).client.newCall(backgroundRequest(session))
+// One serial job can check several users of the same installation. Reuse its pinned,
+// cookie-free connection pool only for that job and exact site (including any subpath).
+internal class BackgroundTransport(private val create: (String) -> Call.Factory = { Mattermost(it).client }) {
+    private val clients = mutableMapOf<String, Call.Factory>()
+
+    fun newCall(session: ServerSession): Call =
+        clients.getOrPut(session.origin) { create(session.origin) }.newCall(backgroundRequest(session))
+}
+
+internal suspend fun BackgroundTransport.fetchBackgroundUnread(session: ServerSession): List<BackgroundUnread> {
+    val call = newCall(session)
     return suspendCancellableCoroutine { pending ->
         pending.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {

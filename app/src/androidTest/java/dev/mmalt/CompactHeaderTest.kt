@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -47,6 +49,31 @@ class CompactHeaderTest {
         compose.onNodeWithTag("refresh").assertDoesNotExist()
         compose.onNodeWithTag("back").performClick()
         compose.runOnIdle { assertTrue(back) }
+    }
+
+    @Test fun largeTypeGivesTheTitleAndSyncErrorSeparateLinesWithoutHidingButtons() {
+        val ui = UiStrings.English
+        var clicks = 0
+        compose.setContent {
+            CompositionLocalProvider(LocalStrings provides ui,
+                LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                Box(Modifier.width(300.dp)) {
+                    CompactHeader("Important updates", SyncState(issue = SyncIssue.Offline), 100,
+                        onBack = { clicks++ }, onRefresh = { clicks++ }, backTag = "back", refreshTag = "refresh",
+                        onTitle = { clicks++ })
+                }
+            }
+        }
+        val title = compose.onNodeWithText("Important updates").assertIsDisplayed()
+        val error = compose.onNodeWithTag("sync-status").assertTextContains(ui.offline, substring = true)
+        val name = title.fetchSemanticsNode().boundsInRoot
+        val label = error.fetchSemanticsNode().boundsInRoot
+        assertTrue(name.bottom <= label.top && name.width > label.width)
+        assertTrue(label.right <= compose.onNodeWithTag("refresh").fetchSemanticsNode().boundsInRoot.left)
+        title.performClick()
+        compose.onNodeWithTag("refresh").performClick()
+        compose.onNodeWithTag("back").performClick()
+        compose.runOnIdle { assertEquals(3, clicks) }
     }
 
     @Test fun threadErrorsAndReadNoticesKeepTheirPriorityBesideRefresh() {

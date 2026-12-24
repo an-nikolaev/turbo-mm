@@ -276,8 +276,10 @@ internal class AttachmentReader(
                 scope.coroutineContext.ensureActive()
                 val parent = checkNotNull(temp.parentFile)
                 if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) throw IOException("Cache unavailable")
-                checkTraffic(info.size, allowMetered)
-                api.downloadTo(info, partials(app), temp) {
+                api.downloadTo(info, partials(app), temp, beforeRequest = {
+                    scope.coroutineContext.ensureActive()
+                    checkTraffic(info.size, allowMetered)
+                }) {
                     scope.coroutineContext.ensureActive()
                     progress(it)
                 }
@@ -340,9 +342,11 @@ internal class AttachmentReader(
         private fun partials(context: Context) = context.accountCache("incomplete-attachments")
         fun clearPartials(context: Context) = AttachmentPart.trim(partials(context), clear = true)
         fun clear(context: Context) {
-            directory(context).deleteRecursively()
-            partials(context).deleteRecursively()
-            context.accountCache("photo-edits").deleteRecursively()
+            val cleanup = AccountCleanup()
+            cleanup.attempt { check(directory(context).deleteRecursively()) }
+            cleanup.attempt { check(partials(context).deleteRecursively()) }
+            cleanup.attempt { check(context.accountCache("photo-edits").deleteRecursively()) }
+            cleanup.finish()
         }
     }
 }

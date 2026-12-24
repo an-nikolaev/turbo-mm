@@ -3,14 +3,17 @@ package dev.mmalt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -18,6 +21,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.Placeholder
@@ -130,15 +136,45 @@ private fun MarkdownText(
     fontWeight: FontWeight? = null, textAlign: TextAlign? = null, maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
 ) {
-    val hasLinks = remember(spans) { spans.any { it.link != null } }
+    val hasLinks = remember(spans) { spans.any { it.link != null && it.chatLink == null } }
     val visit = if (hasLinks) rememberReviewedLink(spans) else null
     val hit = if (hasLinks) remember(spans) { MarkdownHitTest() } else null
-    val target = if (hit == null || visit == null) modifier else modifier.inspectMarkdownLink(hit) { url ->
-        visit(url, LinkAction.Inspect)
+    val target = if (hit == null || visit == null) modifier else {
+        val inspect = { url: String -> visit(url, LinkAction.Inspect) }
+        modifier.inspectMarkdownLink(hit, inspect).reviewLinkAction(spans, inspect)
     }
     Text(styled(spans, visit = visit), target, color = color, style = style, fontWeight = fontWeight,
         inlineContent = inlineEmojis(spans), textAlign = textAlign, maxLines = maxLines, overflow = overflow,
         onTextLayout = { result -> hit?.layout = result })
+}
+
+@Composable
+private fun Modifier.reviewLinkAction(spans: List<MarkdownSpan>, inspect: (String) -> Unit): Modifier {
+    val ui = LocalStrings.current
+    val label = ui.channelText("Проверить адрес ссылки", "Inspect link address")
+    // One action per text block, even for a long list of links or a link split by formatting.
+    var choices by remember(spans) { mutableStateOf(emptyList<String>()) }
+    val links = choices
+    if (links.isNotEmpty()) {
+        val dismiss = { choices = emptyList() }
+        AlertDialog(onDismissRequest = dismiss, title = { Text(label) }, text = {
+            LazyColumn {
+                items(links.size) { index ->
+                    val url = links[index]
+                    TextButton({ dismiss(); inspect(url) }, Modifier.fillMaxWidth()) {
+                        Text("${index + 1}. ${safeUrl(url)?.host}")
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(dismiss) { Text(ui.close) } })
+    }
+    return semantics {
+        customActions = listOf(CustomAccessibilityAction(label) {
+            val urls = spans.mapNotNull { if (it.chatLink == null) it.link else null }.distinct()
+            if (urls.size == 1) inspect(urls.first()) else choices = urls
+            true
+        })
+    }
 }
 
 @Composable

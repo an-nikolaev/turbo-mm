@@ -22,8 +22,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -98,7 +100,18 @@ internal fun ReactionPicker(post: ChatPost, onDismiss: () -> Unit) {
 }
 
 @Composable
+internal fun ReactionCloseButton(dismiss: () -> Unit, modifier: Modifier = Modifier) {
+    val ui = LocalStrings.current
+    if (LocalDensity.current.fontScale > 1.2f) {
+        IconButton(onClick = dismiss, modifier = modifier.semantics { contentDescription = ui.close }) {
+            Text("×", style = MaterialTheme.typography.titleLarge)
+        }
+    } else TextButton(onClick = dismiss, modifier = modifier) { Text(ui.close) }
+}
+
+@Composable
 internal fun EmojiSelection(title: String, onDismiss: () -> Unit, onPick: (EmojiChoice) -> Unit) {
+    val prompt = LocalStrings.current.emojiQuery
     var query by remember { mutableStateOf("") }
     val filtered = emojiResults(query)
     // Keep the previous frame while filtering, but never allow a tap on an outdated result.
@@ -110,12 +123,13 @@ internal fun EmojiSelection(title: String, onDismiss: () -> Unit, onPick: (Emoji
         Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
             Column(Modifier.fillMaxWidth().heightIn(max = 510.dp).padding(horizontal = 12.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = onDismiss) { Text(LocalStrings.current.close) }
+                    Text(title, Modifier.weight(1f).padding(start = 4.dp).semantics { heading() },
+                        style = MaterialTheme.typography.titleMedium)
+                    ReactionCloseButton(onDismiss)
                 }
                 OutlinedTextField(query, { query = it }, singleLine = true,
-                    placeholder = { Text(LocalStrings.current.emojiQuery) },
-                    modifier = Modifier.fillMaxWidth().testTag("emoji-search"))
+                    placeholder = { Text(prompt, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    modifier = Modifier.fillMaxWidth().testTag("emoji-search").semantics { contentDescription = prompt })
                 if (query.isBlank()) Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
                     quickEmoji.forEach { item -> EmojiButton(item, Modifier.weight(1f), "quick", animations, onPick) }
                 }
@@ -155,7 +169,7 @@ private fun EmojiButton(
     enabled: Boolean = true,
 ) {
     Box(modifier.heightIn(min = 48.dp).testTag("$tag-${emoji.name}")
-        .semantics { contentDescription = emoji.name }.clickable(enabled = enabled) { onPick(emoji) },
+        .semantics { contentDescription = emoji.name }.clickable(enabled = enabled, role = Role.Button) { onPick(emoji) },
         contentAlignment = Alignment.Center) {
         EmojiGlyph(emoji.name, emoji.unicode, emoji.customId, 26.dp, animations)
     }
@@ -211,6 +225,7 @@ internal fun PostReactions(post: ChatPost) {
                 ReactionChip(name, count, catalog, mine = mine, modifier = Modifier
                     .testTag("reaction-${post.id}-$name").semantics { selected = mine }.combinedClickable(
                         role = Role.Button,
+                        onClickLabel = if (mine) ui.channelText("Убрать реакцию", "Remove reaction") else ui.addReaction,
                         onLongClickLabel = ui.channelText("Кто отреагировал", "See who reacted"),
                         onLongClick = { inspecting = name },
                         onClick = {
